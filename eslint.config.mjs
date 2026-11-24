@@ -74,7 +74,7 @@ export default defineConfig([
   },
   {
     // Boundary fixtures run compiled dispatcher or pinned native callbacks in a VM.
-    files: ["scripts/check-dispatcher-boundaries.mjs", "scripts/check-coding-boundaries.mjs", "scripts/check-native-timeout.mjs"],
+    files: ["scripts/check-dispatcher-boundaries.mjs", "scripts/check-coding-boundaries.mjs", "scripts/check-designer-intake.mjs", "scripts/check-native-timeout.mjs"],
     rules: {
       "no-restricted-imports": restrictImports([
         ...processLoaders, "child_process", "node:child_process",

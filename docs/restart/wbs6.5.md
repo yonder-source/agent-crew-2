@@ -156,6 +156,13 @@ Qualify one disposable issue through Slack request, human grilling, confirmed
 writeback and GitHub readback. Record fixture results separately from live
 Slack/GitHub evidence.
 
+Synthetic fixture qualification is recorded in
+[wbs6.5-fixture-qualification-2026-11-24.md](evidence/wbs6.5-fixture-qualification-2026-11-24.md).
+It covers Controller authorization, proposal/writeback safety and duplicate
+delivery boundaries. The pinned Slack package's local dispatch and immediate
+acknowledgement contract was reviewed, but that inspection is not a live Slack
+qualification.
+
 The [2026-11-24 live preflight](evidence/wbs6.5-live-preflight-2026-11-24.md)
 found the running Gateway is not ready: native commands are disabled, the
 Designer channel is not allowlisted, and the Designer agent does not deny all

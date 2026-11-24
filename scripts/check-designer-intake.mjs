@@ -1,4 +1,8 @@
 import assert from "node:assert/strict";
+import { createHash, randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { performance } from "node:perf_hooks";
+import { createContext, runInContext } from "node:vm";
 import { designerIssuePrompt, designerSessionKey, isCurrentDesignerProposal, isDesignerButtonAuthorized,
   parseDesignerButton, parseDesignerCommand, parseDesignerProposal, parseSlackCommandChannel,
   parseSlackThreadRoute } from "../dist/designer-intake.js";
@@ -6,6 +10,7 @@ import { GitHubIssueError, OctokitGitHubIssueProvider } from "../dist/github-iss
 import { connectionConfig } from "../dist/setup-config.js";
 import { postDesignerProposal, postDesignerSearchResults, postDesignerThreadReply,
   postDesignerThreadRoot } from "../dist/slack-designer-intake.js";
+import { parseConfig } from "../src/config.mjs";
 
 const issue = (number, overrides = {}) => ({
   number,
@@ -183,4 +188,324 @@ const actions = proposalBlocks.find((block) => block.type === "actions").element
 assert.deepEqual(actions.map(({ value }) => value), [`confirm:${proposalId}`, `continue:${proposalId}`]);
 await assert.rejects(postDesignerThreadRoot("C123", "Issue selected", async () => "invalid", request), /credential/);
 
-console.log("WBS6.5 fixtures passed: bounded commands/search, trusted routing, proposal/button authorization, scoped setup config and Slack delivery blocks.");
+const source = readFileSync("dist/index.js", "utf8")
+  .replace(/^import .*;\n/gm, "")
+  .replace("export default definePluginEntry", "globalThis.entry = definePluginEntry");
+const designerKey = "C123:123.456";
+const originalBody = "Original body";
+const proposalIdForController = "123e4567-e89b-42d3-a456-426614174001";
+const proposalBody = "## Scope\nSettled task";
+const timestampValue = "2026-11-24T12:00:00.000Z";
+const binding = () => ({
+  requestId: "123e4567-e89b-42d3-a456-426614174000",
+  repository: "owner/repo", issueNumber: 7, issueTitle: "Issue 7",
+  issueBodyHash: createHash("sha256").update(originalBody).digest("hex"),
+  agentId: "designer", channelId: "C123", accountId: "default", threadTs: "123.456",
+  startedBy: "U123", status: "active",
+  proposal: {
+    proposalId: proposalIdForController,
+    body: proposalBody,
+    bodyHash: createHash("sha256").update(proposalBody).digest("hex"),
+  },
+  createdAt: timestampValue, updatedAt: timestampValue,
+});
+
+function controllerHarness() {
+  const entries = new Map([[designerKey, binding()]]);
+  const versions = new Map([[designerKey, 0]]);
+  const readCalls = [];
+  const searchCalls = [];
+  const updateCalls = [];
+  const gatewayCalls = [];
+  const slackReplies = [];
+  let issueBody = originalBody;
+  let readBackBody;
+  let hasUpdated = false;
+  let updateFailure;
+  let readFailure;
+  let searchResults = { issues: [], totalCount: 0 };
+  let rootSequence = 124;
+  let commandHandler;
+  let interactiveHandler;
+  let interactiveRegistration;
+  const hooks = new Map();
+  const stores = {
+    async lookup(key) { return entries.get(key); },
+    async register(key, value) {
+      entries.set(key, value);
+      versions.set(key, (versions.get(key) ?? 0) + 1);
+    },
+    async observe(key) { return { value: entries.get(key), comparison: versions.get(key) ?? 0 }; },
+    async compareAndApply(key, comparison, update) {
+      if (versions.get(key) !== comparison) return { status: "conflict" };
+      entries.set(key, update.value);
+      versions.set(key, comparison + 1);
+      return { status: "applied" };
+    },
+  };
+  const context = createContext({
+    assert, Error, createHash, randomUUID, performance, parseConfig,
+    designerIssuePrompt, designerSessionKey, isCurrentDesignerProposal, isDesignerButtonAuthorized,
+    parseDesignerButton, parseDesignerCommand, parseDesignerProposal, parseSlackCommandChannel, parseSlackThreadRoute,
+    postDesignerProposal: async (_channel, _thread, id, body) => { slackReplies.push({ kind: "proposal", id, body }); },
+    postDesignerThreadReply: async (_channel, _thread, text) => { slackReplies.push({ kind: "thread", text }); },
+    postDesignerSearchResults: async (_channel, user, text, blocks) => { slackReplies.push({ kind: "ephemeral", user, text, blocks }); },
+    postDesignerThreadRoot: async () => `124.${String(rootSequence++).padStart(6, "0")}`,
+    Type: new Proxy({}, { get: () => () => ({}) }),
+    process: { env: { AGENT_CREW_GATEWAY_TOKEN: "fixture-gateway-token" } },
+    readFile: async () => "fixture",
+    join: (...parts) => parts.join("/"),
+    GitHubIssueError,
+    GitHubAppClient: class {
+      async issueTokenForRepository() { return "fixture-installation-token"; }
+    },
+    OctokitGitHubIssueProvider: class {
+      async readIssue(repository, number) {
+        readCalls.push({ repository, number });
+        if (readFailure) throw readFailure;
+        return {
+          repository, number, title: "Issue 7", body: hasUpdated ? readBackBody ?? issueBody : issueBody,
+          state: "open", labels: ["triage"],
+        };
+      }
+      async updateIssueBody(repository, number, body) {
+        updateCalls.push({ repository, number, body });
+        if (updateFailure) throw updateFailure;
+        issueBody = body;
+        hasUpdated = true;
+        return { repository, number, title: "Issue 7", body, state: "open", labels: ["triage"] };
+      }
+      async searchIssues(repository, query) {
+        searchCalls.push({ repository, query });
+        return searchResults;
+      }
+    },
+    OctokitGitHubPullRequestProvider: class {},
+    GitHubPullRequestError: class extends Error {},
+    IssueDiscovery: class {},
+    validateSlackSettings: async () => [{ id: "designer-fixture", status: "passed", message: "Fixture passed" }],
+    slackCredentialStatus: async () => ({ ready: true }),
+    definePluginEntry: (entry) => entry,
+    callGatewayFromCli: async (method, _options, params) => {
+      gatewayCalls.push({ method, params });
+      if (method === "config.get") return {
+        config: { agents: { entries: { designer: { tools: { deny: ["*"] } } } } },
+      };
+      if (method === "agent") return { ok: true };
+      throw new Error(`Unexpected Gateway method: ${method}`);
+    },
+  });
+  runInContext(source, context);
+  context.entry.register({
+    pluginConfig: {
+      environment: "test",
+      github: { repository: "owner/repo", pollIntervalMs: 60_000 },
+      slack: { designer: { agentId: "designer", channelId: "C123", userIds: ["U123"] } },
+      coding: { agentId: "coding", repositoryPath: "/fixture/repository" },
+    },
+    runtime: { state: { openKeyedStoreV2: () => stores } },
+    session: { state: { registerSessionExtension() {} } },
+    registerTool() {},
+    registerGatewayMethod() {},
+    registerCommand(value) { commandHandler = value; },
+    registerInteractiveHandler(value) {
+      interactiveRegistration = value;
+      interactiveHandler = value.handler;
+    },
+    on(name, handler) { hooks.set(name, handler); },
+    registerService() {},
+    logger: { info() {}, error() {} },
+  });
+  const action = async (kind, proposalId = proposalIdForController, options = {}) => {
+    return await interactiveHandler({
+      interaction: { kind: "button", payload: `${kind}:${proposalId}` },
+      auth: { isAuthorizedSender: options.authorized ?? true },
+      senderId: options.userId ?? "U123",
+      conversationId: "slack:C123",
+      accountId: "default",
+      threadId: "123.456",
+    });
+  };
+  return {
+    action,
+  command: (args, options = {}) => commandHandler.handler({
+    channel: "slack",
+    from: options.from ?? "slack:channel:C123",
+    senderId: options.senderId ?? "U123",
+    isAuthorizedSender: options.authorized ?? true,
+    accountId: "default",
+    args,
+  }),
+    hooks,
+  interactiveRegistration,
+  readCalls,
+  searchCalls,
+    updateCalls,
+    gatewayCalls,
+    slackReplies,
+    retained: () => entries.get(designerKey),
+    reset(bindingValue = binding()) {
+      entries.set(designerKey, bindingValue);
+      versions.set(designerKey, versions.get(designerKey) + 1);
+      issueBody = originalBody;
+      readBackBody = undefined;
+      hasUpdated = false;
+      updateFailure = undefined;
+      readFailure = undefined;
+      searchResults = { issues: [], totalCount: 0 };
+      readCalls.length = 0;
+      searchCalls.length = 0;
+      updateCalls.length = 0;
+      gatewayCalls.length = 0;
+      slackReplies.length = 0;
+    },
+    setIssueBody(value) { issueBody = value; },
+    setReadBackBody(value) { readBackBody = value; },
+    setSearchResults(value) { searchResults = value; },
+    failRead(error) { readFailure = error; },
+    failUpdate(error) { updateFailure = error; },
+  };
+}
+
+const controller = controllerHarness();
+assert.equal(typeof controller.hooks.get("message_sending"), "function");
+assert.equal(controller.interactiveRegistration.channel, "slack");
+assert.equal(controller.interactiveRegistration.namespace, "agent-crew");
+
+let commandReply = await controller.command("7", { senderId: "U999" });
+assert.match(commandReply.text, /configured users/);
+assert.equal(controller.readCalls.length, 0, "Unauthorized commands must not read GitHub");
+commandReply = await controller.command("not-an-issue");
+assert.match(commandReply.text, /\/grill/);
+assert.equal(controller.readCalls.length, 0, "Malformed issue references must not read GitHub");
+commandReply = await controller.command("7");
+assert.match(commandReply.text, /Started a new grilling thread/);
+assert.deepEqual(controller.readCalls, [{ repository: "owner/repo", number: 7 }]);
+await controller.command("7");
+assert.equal(controller.readCalls.length, 2, "Every explicit issue selection starts a new request");
+
+controller.reset();
+controller.failRead(new GitHubIssueError("GITHUB_READ_FAILED", "Issue is unreadable"));
+commandReply = await controller.command("8");
+assert.match(commandReply.text, /unreadable/);
+assert.equal(controller.gatewayCalls.some(call => call.method === "agent"), false,
+  "Unreadable issues must not start Designer");
+
+controller.reset();
+await controller.action("start", "7", { authorized: false });
+assert.equal(controller.readCalls.length, 0, "Unauthorized search-result clicks must not read GitHub");
+let actionReply = await controller.action("start", "7");
+assert.equal(actionReply.handled, true);
+assert.deepEqual(controller.readCalls, [{ repository: "owner/repo", number: 7 }]);
+assert.equal(controller.gatewayCalls.filter(call => call.method === "agent").length, 1);
+
+controller.reset();
+controller.setSearchResults({
+  issues: Array.from({ length: 10 }, (_, offset) => ({
+    repository: "owner/repo", number: offset + 1, title: `Issue ${offset + 1}`,
+    body: "Body", state: "open", labels: ["triage"],
+  })),
+  totalCount: 11,
+});
+commandReply = await controller.command("search bug");
+assert.match(commandReply.text, /More than 10/);
+assert.equal(controller.slackReplies.length, 0);
+assert.equal(controller.gatewayCalls.some(call => call.method === "agent"), false,
+  "Search must never start a Designer conversation");
+
+controller.reset();
+controller.setSearchResults({
+  issues: [{
+    repository: "owner/repo", number: 7, title: "Issue 7",
+    body: "Body", state: "open", labels: ["triage"],
+  }],
+  totalCount: 1,
+});
+commandReply = await controller.command("search bug");
+assert.match(commandReply.text, /ephemerally/);
+assert.equal(controller.searchCalls.length, 1);
+assert.equal(controller.slackReplies[0].kind, "ephemeral");
+assert.equal(controller.slackReplies[0].blocks.length, 2);
+assert.equal(controller.gatewayCalls.some(call => call.method === "agent"), false);
+
+actionReply = await controller.action("continue");
+assert.equal(actionReply.handled, true);
+assert.equal(controller.updateCalls.length, 0, "Continue discussion must not mutate GitHub");
+assert.equal(controller.retained().proposal, undefined);
+assert.equal(controller.gatewayCalls.filter(call => call.method === "agent").length, 1);
+
+controller.reset();
+const proposalBase = binding();
+delete proposalBase.proposal;
+controller.reset(proposalBase);
+const proposalHook = controller.hooks.get("message_sending");
+const proposalContext = {
+  channelId: "slack",
+  sessionKey: "agent:designer:slack:channel:C123:thread:123.456",
+};
+const firstProposal = await proposalHook({
+  content: `<agent-crew-proposal>\nFirst body\n</agent-crew-proposal>`,
+}, proposalContext);
+assert.equal(firstProposal.cancel, true);
+const firstProposalId = controller.retained().proposal.proposalId;
+const secondProposal = await proposalHook({
+  content: `<agent-crew-proposal>\nRevised body\n</agent-crew-proposal>`,
+}, proposalContext);
+assert.equal(secondProposal.cancel, true);
+assert.notEqual(controller.retained().proposal.proposalId, firstProposalId);
+actionReply = await controller.action("confirm", firstProposalId);
+assert.equal(actionReply.handled, true);
+assert.equal(controller.updateCalls.length, 0, "A revised proposal invalidates the earlier button");
+
+controller.reset();
+await controller.action("confirm", "123e4567-e89b-42d3-a456-426614174999");
+assert.equal(controller.updateCalls.length, 0, "A stale proposal button must not write");
+assert.equal(controller.retained().status, "active");
+
+controller.reset();
+await controller.action("confirm", proposalIdForController, { authorized: false });
+assert.equal(controller.updateCalls.length, 0, "Button authorization is required independently of message content");
+
+controller.reset();
+controller.setIssueBody("Body changed elsewhere");
+await controller.action("confirm");
+assert.equal(controller.updateCalls.length, 0, "A changed issue must not be overwritten");
+assert.equal(controller.retained().status, "active");
+assert.equal(controller.retained().proposal, undefined);
+assert.equal(controller.gatewayCalls.some(call => call.method === "agent"), true);
+
+controller.reset();
+controller.failUpdate(new GitHubIssueError("GITHUB_WRITE_UNCERTAIN", "Fixture uncertain write"));
+await controller.action("confirm");
+assert.equal(controller.updateCalls.length, 1);
+assert.equal(controller.retained().status, "needs-inspection");
+await controller.action("confirm");
+assert.equal(controller.updateCalls.length, 1, "An uncertain write must not be replayed automatically");
+
+controller.reset();
+const writingBinding = { ...binding(), status: "writing" };
+controller.reset(writingBinding);
+await controller.action("confirm");
+assert.equal(controller.updateCalls.length, 0, "A retained writing marker blocks duplicate Slack delivery");
+
+controller.reset();
+controller.setReadBackBody("Read-back mismatch");
+await controller.action("confirm");
+assert.equal(controller.updateCalls.length, 1);
+assert.equal(controller.retained().status, "needs-inspection");
+
+controller.reset();
+await controller.action("confirm");
+assert.deepEqual(controller.updateCalls, [{
+  repository: "owner/repo", number: 7, body: proposalBody,
+}]);
+assert.equal(controller.retained().status, "confirmed");
+assert.equal(controller.retained().proposal, undefined);
+assert.ok(controller.slackReplies.some(reply => reply.text?.includes("ready for human review")));
+assert.equal(controller.gatewayCalls.some(call => call.method === "tools.invoke" ||
+  call.method === "agent" && call.params.agentId !== "designer"), false,
+"Designer confirmation must not start coding or publication");
+await controller.action("confirm");
+assert.equal(controller.updateCalls.length, 1, "A completed confirmation must not repeat the GitHub write");
+
+console.log("WBS6.5 fixtures passed: bounded commands/search, controller confirmation safety, setup config and Slack delivery blocks.");
