@@ -156,6 +156,11 @@ Qualify one disposable issue through Slack request, human grilling, confirmed
 writeback and GitHub readback. Record fixture results separately from live
 Slack/GitHub evidence.
 
+The [2026-11-24 live preflight](evidence/wbs6.5-live-preflight-2026-11-24.md)
+found the running Gateway is not ready: native commands are disabled, the
+Designer channel is not allowlisted, and the Designer agent does not deny all
+tools. It records readiness only; no live request or issue write has been run.
+
 **Done when:** A human can inspect the Slack thread and the matching updated
 GitHub issue. Evidence demonstrates the explicit confirmation gate and the
 separate human-controlled `ready for agent` handoff.
