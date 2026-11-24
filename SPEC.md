@@ -270,7 +270,8 @@ the pinned Slack plugin's ability to send and receive interactive button events.
 Designer receives bound issue content and repository development guidance as
 untrusted task material. It can grill and propose a complete replacement issue
 body, but cannot alter the title, repository, labels, coding state or
-publication. The authorized human can continue discussion or approve the exact
+publication. Give the Designer no general tools; the Controller owns every
+external effect. The authorized human can continue discussion or approve the exact
 proposed body with `Confirm and write back`. Before writing, the Controller
 checks whether the issue body changed since the thread started; if so, it
 returns the current body for review without overwriting it. Otherwise it updates

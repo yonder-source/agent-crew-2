@@ -30,6 +30,18 @@ Mode integration. The Gateway's pinned Slack plugin must also be qualified for
 receiving and acknowledging button interaction events; do not treat Slack
 platform support alone as plugin qualification.
 
+When a Designer channel is applied, preserve the Slack account's existing
+settings while adding the configured coding/Designer channels to the Slack
+allowlist with their configured users. Enable native commands only when
+Designer intake is configured. Install `/grill` in the Slack App manifest and
+route its Socket Mode command events to the Gateway; App manifest registration
+is an operator step and is not performed by Apply.
+
+Keep the configured Designer agent's tool policy read-only with no general
+tools; the Controller supplies the bound issue and repository guidance as
+untrusted context and owns all GitHub effects. The local OpenClaw example
+denies the Designer agent all tools.
+
 Add a Controller path for these user-started requests. Derive the Slack user,
 channel and command identity from authenticated host context, then bind the
 configured repository and selected issue to a newly created Slack thread. Later

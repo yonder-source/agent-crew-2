@@ -9,6 +9,8 @@ export type GitHubIssue = {
   labels: string[];
 };
 
+export type GitHubIssueSearch = { issues: GitHubIssue[]; totalCount: number };
+
 export type GitHubIssueProviderOptions = {
   getInstallationToken: () => Promise<string>;
   fetcher?: typeof fetch;
@@ -35,6 +37,14 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function asError(value: unknown): Error {
   return value instanceof Error ? value : new Error("GitHub request failed.");
+}
+
+function hasControlCharacters(value: string): boolean {
+  for (const character of value) {
+    const code = character.charCodeAt(0);
+    if (code < 32 || code === 127) return true;
+  }
+  return false;
 }
 
 function parseRepository(repository: string): { owner: string; name: string; fullName: string; path: string } {
@@ -78,6 +88,14 @@ function requestPathAllowed(repositoryPath: string, url: URL, method: string): b
   if (url.origin !== "https://api.github.com" || url.username || url.password || url.hash) return false;
   const path = url.pathname.split("/");
   const repository = repositoryPath.split("/").filter(Boolean);
+  if (url.pathname === "/search/issues") {
+    const query = url.searchParams.get("q")?.trim().split(/\s+/) ?? [];
+    const repositoryQualifier = `repo:${repository[0]}/${repository[1]}`.toLowerCase();
+    const repositoryQualifiers = query.filter((term) => term.toLowerCase().startsWith("repo:"));
+    return method === "GET" && query.includes("is:issue") && repositoryQualifiers.length > 0 &&
+      repositoryQualifiers.every((term) => term.toLowerCase() === repositoryQualifier) &&
+      !query.some((term) => term.toLowerCase() === "is:pr");
+  }
   const prefix = ["", ...repository.map((part) => part.toLowerCase()), "issues"];
   if (path.length === prefix.length && path.map((part) => part.toLowerCase()).join("/") === prefix.join("/")) {
     return method === "GET";
@@ -208,6 +226,59 @@ export class OctokitGitHubIssueProvider {
         throw new GitHubIssueError("GITHUB_REQUEST_TIMEOUT", "GitHub issue request exceeded its time limit.");
       }
       throw this.safeError(error, "GITHUB_READ_FAILED");
+    }
+  }
+
+  async searchIssues(repository: string, query: string): Promise<GitHubIssueSearch> {
+    const target = parseRepository(repository);
+    if (typeof query !== "string" || !query.trim() || query.length > 512 || hasControlCharacters(query)) {
+      throw new GitHubIssueError("GITHUB_SEARCH_INVALID", "Issue search query is invalid.");
+    }
+    const statusQualifiers = [...query.matchAll(/(?:^|\s)is:(open|closed)(?=\s|$)/gi)].map((match) => match[1]?.toLowerCase());
+    if (new Set(statusQualifiers).size > 1 || /(?:^|\s)is:pr(?=\s|$)/i.test(query)) {
+      throw new GitHubIssueError("GITHUB_SEARCH_INVALID", "Use one issue state qualifier; pull requests are not included.");
+    }
+    const stateQualifier = statusQualifiers[0] ?? "open";
+    const normalizedQuery = query.trim();
+    if (/(?:^|\s)repo:/i.test(normalizedQuery)) {
+      throw new GitHubIssueError("GITHUB_SEARCH_INVALID", "Search is limited to the configured repository; remove repo qualifiers.");
+    }
+    const githubQuery = `repo:${target.fullName} is:issue is:${stateQualifier} ${normalizedQuery}`;
+    const requestState: { timedOut: boolean; guardFailure?: unknown } = { timedOut: false };
+    try {
+      const octokit = await this.client(
+        target,
+        undefined,
+        (error) => { requestState.guardFailure = error; },
+        undefined,
+        () => { requestState.timedOut = true; },
+      );
+      const { data } = await octokit.rest.search.issuesAndPullRequests({ q: githubQuery, per_page: 11 });
+      if (!Number.isSafeInteger(data.total_count) || data.total_count < 0 || data.incomplete_results || !Array.isArray(data.items)) {
+        throw new GitHubIssueError("GITHUB_RESPONSE_INVALID", "GitHub returned an incomplete issue search result.");
+      }
+      const repositoryUrl = `https://api.github.com/repos/${target.owner}/${target.name}`.toLowerCase();
+      const issues = data.items.map((value) => {
+        if (!isRecord(value) || typeof value.repository_url !== "string" ||
+            value.repository_url.toLowerCase() !== repositoryUrl) {
+          throw new GitHubIssueError("GITHUB_RESPONSE_INVALID", "GitHub issue search returned a result outside the configured repository.");
+        }
+        const issue = parseIssue(value, target.fullName);
+        if (issue.isPullRequest) {
+          throw new GitHubIssueError("GITHUB_RESPONSE_INVALID", "GitHub issue search included a pull request.");
+        }
+        return {
+          repository: issue.repository, number: issue.number, title: issue.title,
+          body: issue.body, state: issue.state, labels: issue.labels,
+        };
+      });
+      return { issues, totalCount: data.total_count };
+    } catch (error) {
+      if (requestState.guardFailure !== undefined) throw asError(requestState.guardFailure);
+      if (requestState.timedOut) {
+        throw new GitHubIssueError("GITHUB_REQUEST_TIMEOUT", "GitHub issue search exceeded its time limit.");
+      }
+      throw this.safeError(error, "GITHUB_SEARCH_FAILED");
     }
   }
 
