@@ -27,7 +27,8 @@ import { authorizesSlackTaskReply, isReplyAfterSlackConnection, parseSlackTaskRe
 import { isSlackTaskThread, postTaskSlackMessage, type SlackTaskDelivery, type SlackTaskThread } from "./slack-task-thread.js";
 import { slackCredentialStatus } from "./slack-credentials.js";
 import {
-  designerIssuePrompt, designerSessionKey, parseDesignerCommand, parseDesignerProposal, parseSlackCommandChannel, parseSlackThreadRoute,
+  designerIssuePrompt, designerSessionKey, isCurrentDesignerProposal, isDesignerButtonAuthorized,
+  parseDesignerButton, parseDesignerCommand, parseDesignerProposal, parseSlackCommandChannel, parseSlackThreadRoute,
 } from "./designer-intake.js";
 import {
   postDesignerProposal, postDesignerSearchResults, postDesignerThreadReply, postDesignerThreadRoot,
@@ -1690,32 +1691,34 @@ export default definePluginEntry({
           await postDesignerSearchResults(channelMatch[1], userId, text,
             [{ type: "section", text: { type: "plain_text", text, emoji: false } }], (path) => readFile(path, "utf8"));
         };
-        const selection = typeof payload === "string" ? /^(start):([1-9][0-9]*)$/.exec(payload) : undefined;
-        const decision = typeof payload === "string" ? /^(confirm|continue):([0-9a-f-]{36})$/.exec(payload) : undefined;
-        const issueNumber = selection?.[2] ? Number(selection[2]) : Number.NaN;
+        const action = parseDesignerButton(payload);
+        const selection = action?.kind === "start" ? action : undefined;
+        const decision = action && action.kind !== "start" ? action : undefined;
+        const issueNumber = selection?.issueNumber ?? Number.NaN;
         const setting = config.slack?.designer;
         if (!setting || !config.github || interaction?.kind !== "button" || (!selection && !decision) ||
-            (selection && (!Number.isSafeInteger(issueNumber) || issueNumber < 1)) || auth?.isAuthorizedSender !== true ||
-            typeof userId !== "string" || !setting.userIds.includes(userId) || channelMatch?.[1] !== setting.channelId) {
+            (selection && (!Number.isSafeInteger(issueNumber) || issueNumber < 1)) ||
+            !isDesignerButtonAuthorized({ userId, isAuthorizedSender: auth?.isAuthorizedSender,
+              channelId: channelMatch?.[1], configuredChannelId: setting.channelId, authorizedUserIds: setting.userIds })) {
           await respond("This issue selection is invalid or no longer authorized.");
           return { handled: true };
         }
         try {
           if (!await validateDesignerSlack()) throw new Error("Designer Slack readiness checks failed; no conversation was started.");
           if (!await validateDesignerAgent()) throw new Error("Designer agent must have all tools denied before intake can start.");
-          if (selection) {
+          if (selection && typeof userId === "string") {
             const issue = await issueProvider.readIssue(config.github.repository, issueNumber);
             await startGrilling(issue, setting.channelId, userId, typeof value.accountId === "string" ? value.accountId : "default");
             await respond(`Started a new grilling thread for ${issue.repository}#${String(issue.number)}.`);
-          } else if (decision?.[1] && decision[2] && typeof value.threadId === "string") {
+          } else if (decision && typeof value.threadId === "string") {
             const binding = await readDesignerThread(setting.channelId, value.threadId);
             if (!binding) throw new Error("This Designer thread is no longer available.");
             if (binding.status === "writing") throw new Error("This proposal is already being processed; inspect the issue before retrying.");
             if (binding.status === "needs-inspection") throw new Error("This Designer thread requires operator inspection before retrying.");
-            if (binding.status !== "active" || binding.proposal?.proposalId !== decision[2]) {
+            if (!isCurrentDesignerProposal(binding, decision.proposalId)) {
               throw new Error("This proposal is stale or no longer available.");
             }
-            if (decision[1] === "continue") {
+            if (decision.kind === "continue") {
               const continued = { ...binding };
               delete continued.proposal;
               continued.updatedAt = new Date().toISOString();
@@ -1751,7 +1754,8 @@ export default definePluginEntry({
                   await respond("The issue changed during grilling. Its current body was returned to the discussion for review; the prior proposal was not written.");
                   return { handled: true };
                 }
-                const proposalBody = binding.proposal.body;
+                const proposalBody = binding.proposal?.body;
+                if (typeof proposalBody !== "string") throw new Error("Approved proposal body is unavailable.");
                 const titleBeforeWrite = current.title;
                 await issueProvider.updateIssueBody(binding.repository, binding.issueNumber, proposalBody);
                 const readBack = await issueProvider.readIssue(binding.repository, binding.issueNumber);

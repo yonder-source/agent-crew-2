@@ -14,6 +14,7 @@ import { draftSlackSettings } from "../dist/slack-settings.js";
 import { slackCredentialStatus } from "../dist/slack-credentials.js";
 import { normalizeCodingValidation, isCodingDelivery, normalizeCodingUsage, isCodingUsage, addCodingUsage, parseTokenBudget } from "../dist/coding-result.js";
 import { pullRequestUrlMatches } from "../dist/github-pulls.js";
+import { parseSlackThreadRoute } from "../dist/designer-intake.js";
 
 const source = readFileSync("dist/index.js", "utf8")
   .replace(/^import .*;\n/gm, "")
@@ -83,7 +84,7 @@ function harness(initialSession = null, appMode = false, slackDraft = {},
       if (slackMessages.length === failSlackAt || failSlackAttempts.has(slackMessages.length)) throw new Error("secret-provider-error");
       return `100.${String(slackMessages.length).padStart(6, "0")}`;
     }, performance: { now: () => clock },
-    TaskBaseError, createHash, randomUUID, codingPrompt, normalizeCodingValidation, isCodingDelivery, normalizeCodingUsage, isCodingUsage, addCodingUsage, parseTokenBudget, slackCredentialStatus, draftSlackSettings, pullRequestUrlMatches,
+    TaskBaseError, createHash, randomUUID, codingPrompt, normalizeCodingValidation, isCodingDelivery, normalizeCodingUsage, isCodingUsage, addCodingUsage, parseTokenBudget, parseSlackThreadRoute, slackCredentialStatus, draftSlackSettings, pullRequestUrlMatches,
     validateSlackSettings: async (settings) => {
       slackSettingsChecks++;
       return Object.keys(settings).flatMap(role => [
@@ -270,6 +271,8 @@ function harness(initialSession = null, appMode = false, slackDraft = {},
     session: { state: { registerSessionExtension() {} } },
     registerTool: (tool) => registeredTools.set(tool.name, tool),
     registerGatewayMethod: (name, handler, options) => methods.set(name, { handler, options }),
+    registerCommand() {},
+    registerInteractiveHandler() {},
     on(name, handler) { hooks.set(name, handler); },
   registerService() {},
     logger: { info() {}, error() {} },

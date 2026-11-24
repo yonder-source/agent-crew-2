@@ -36,7 +36,7 @@ export function connectionConfig(snapshot: unknown, connection: {
     baseHash: snapshot.hash,
     raw: JSON.stringify({ ...snapshot.config,
       ...(channelIds.length > 0 ? { channels: { ...channels, slack: { ...slack, enabled: true, mode: "socket", groupPolicy: "allowlist",
-        commands: { ...(record(slack.commands) ? slack.commands : {}), ...(connection.slack?.designer ? { native: true } : {}) },
+        commands: { ...(record(slack.commands) ? slack.commands : {}), native: connection.slack?.designer !== undefined },
         channels: { ...slackChannels, ...existingSlackChannelConfig } } } } : {}),
       plugins: { ...plugins, entries: { ...entries,
       "agent-crew": { ...entry, config: { ...current,

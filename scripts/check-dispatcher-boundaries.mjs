@@ -71,12 +71,15 @@ const context = createContext({ authorizesSlackTaskReply, isReplyAfterSlackConne
 });
 runInContext(source, context);
 context.entry.register({
+  runtime: { state: { openKeyedStoreV2: () => ({ lookup: async () => undefined }) } },
   session: { state: { registerSessionExtension() {} } },
   registerTool: (tool) => {
     if (tool.create) issueToolFactory = tool;
     else tools.set(tool.name, tool);
   },
   registerGatewayMethod: (name, handler, options) => methods.set(name, { handler, options }),
+  registerCommand() {},
+  registerInteractiveHandler() {},
   on() {},
   registerService() {},
   logger: { info() {}, error() {} },

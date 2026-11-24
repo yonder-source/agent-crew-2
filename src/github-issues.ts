@@ -89,8 +89,11 @@ function requestPathAllowed(repositoryPath: string, url: URL, method: string): b
   const path = url.pathname.split("/");
   const repository = repositoryPath.split("/").filter(Boolean);
   if (url.pathname === "/search/issues") {
+    const repositoryOwner = repository[1];
+    const repositoryName = repository[2];
+    if (repository[0] !== "repos" || !repositoryOwner || !repositoryName || repository.length !== 3) return false;
     const query = url.searchParams.get("q")?.trim().split(/\s+/) ?? [];
-    const repositoryQualifier = `repo:${repository[0]}/${repository[1]}`.toLowerCase();
+    const repositoryQualifier = `repo:${repositoryOwner}/${repositoryName}`.toLowerCase();
     const repositoryQualifiers = query.filter((term) => term.toLowerCase().startsWith("repo:"));
     return method === "GET" && query.includes("is:issue") && repositoryQualifiers.length > 0 &&
       repositoryQualifiers.every((term) => term.toLowerCase() === repositoryQualifier) &&

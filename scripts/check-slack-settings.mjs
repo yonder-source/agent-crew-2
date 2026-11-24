@@ -51,5 +51,10 @@ const replacement = connectionConfig(snapshot, { repository: "owner/repo", appId
 const config = JSON.parse(replacement.raw);
 assert.deepEqual(config.plugins.entries["agent-crew"].config.slack, settings);
 assert.equal(config.plugins.entries["agent-crew"].config.github.pollIntervalMs, 30_000);
-assert.equal(config.channels.slack.groupPolicy, "disabled");
+assert.equal(config.channels.slack.enabled, true);
+assert.equal(config.channels.slack.mode, "socket");
+assert.equal(config.channels.slack.groupPolicy, "allowlist");
+assert.equal(config.channels.slack.commands.native, true);
+assert.deepEqual(config.channels.slack.channels.C123.users, ["U1", "U2"]);
+assert.deepEqual(config.channels.slack.channels.G456.users, ["U1"]);
 console.log("Slack settings validation and persistence checks passed.");

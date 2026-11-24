@@ -61,6 +61,7 @@ for (const file of [
   "src/config.mjs", "src/config.d.mts", "eslint.config.mjs",
   "scripts/check-config.mjs", "scripts/check-setup-draft.mjs", "scripts/check-dispatcher-boundaries.mjs",
   "scripts/check-dispatcher.mjs", "scripts/check-gateway.mjs",
+  "scripts/check-designer-intake.mjs",
   "scripts/session-roundtrip.mjs", "scripts/check-lint.mjs",
   "scripts/check-deployment.mjs",
   "infra/local-dev/openclaw/workflows/synthetic-issue.mjs",

@@ -2,6 +2,9 @@ import type { GitHubIssue } from "./github-issues.js";
 
 export type DesignerCommand = { kind: "issue"; issueNumber: number } | { kind: "search"; query: string };
 export type SlackThreadRoute = { channelId: string; threadTs?: string };
+export type DesignerButtonAction =
+  | { kind: "start"; issueNumber: number }
+  | { kind: "confirm" | "continue"; proposalId: string };
 
 const timestamp = (value: unknown): value is string => typeof value === "string" && /^\d{1,20}\.\d{1,9}$/.test(value);
 const hasControlCharacters = (value: string): boolean => {
@@ -29,16 +32,48 @@ export function parseDesignerCommand(value: string): DesignerCommand {
   throw new Error("Use /grill <issue-number> or /grill search <query>.");
 }
 
+export function parseDesignerButton(value: unknown): DesignerButtonAction | undefined {
+  if (typeof value !== "string") return undefined;
+  const issue = /^start:([1-9][0-9]*)$/.exec(value);
+  if (issue?.[1]) {
+    const issueNumber = Number(issue[1]);
+    return Number.isSafeInteger(issueNumber) ? { kind: "start", issueNumber } : undefined;
+  }
+  const proposal = /^(confirm|continue):([0-9a-f-]{36})$/.exec(value);
+  if (!proposal) return undefined;
+  const kind = proposal[1];
+  if ((kind !== "confirm" && kind !== "continue") || !proposal[2]) return undefined;
+  return { kind, proposalId: proposal[2] };
+}
+
+export function isDesignerButtonAuthorized(input: {
+  userId: unknown;
+  isAuthorizedSender: unknown;
+  channelId: unknown;
+  configuredChannelId: string;
+  authorizedUserIds: readonly string[];
+}): boolean {
+  return input.isAuthorizedSender === true && typeof input.userId === "string" &&
+    input.authorizedUserIds.includes(input.userId) && input.channelId === input.configuredChannelId;
+}
+
+export function isCurrentDesignerProposal(binding: {
+  status: string;
+  proposal?: { proposalId: string };
+}, proposalId: string): boolean {
+  return binding.status === "active" && binding.proposal?.proposalId === proposalId;
+}
+
 export function parseSlackCommandChannel(value: unknown): string | undefined {
   if (typeof value !== "string") return undefined;
-  return /^slack:channel:([CG][A-Z0-9]+)$/.exec(value)?.[1];
+  return /^slack:channel:([cCgG][A-Za-z0-9]+)$/.exec(value)?.[1]?.toUpperCase();
 }
 
 export function parseSlackThreadRoute(value: unknown): SlackThreadRoute | undefined {
   if (typeof value !== "string") return undefined;
-  const match = /^agent:[a-z][a-z0-9_-]*:slack:channel:([CG][A-Z0-9]+)(?::thread:(\d{1,20}\.\d{1,9}))?$/.exec(value);
+  const match = /^agent:[a-z][a-z0-9_-]*:slack:channel:([cCgG][A-Za-z0-9]+)(?::thread:(\d{1,20}\.\d{1,9}))?$/.exec(value);
   if (!match?.[1]) return undefined;
-  return { channelId: match[1], ...(timestamp(match[2]) ? { threadTs: match[2] } : {}) };
+  return { channelId: match[1].toUpperCase(), ...(timestamp(match[2]) ? { threadTs: match[2] } : {}) };
 }
 
 export function designerSessionKey(agentId: string, channelId: string, threadTs: string): string {
