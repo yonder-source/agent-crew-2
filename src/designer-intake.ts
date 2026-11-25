@@ -1,7 +1,8 @@
 import { normalizeSlackUserId } from "./slack-task-reply.js";
 import type { GitHubIssue } from "./github-issues.js";
 
-export type DesignerCommand = { kind: "issue"; issueNumber: number } | { kind: "search"; query: string };
+export type DesignerCommand = { kind: "issue"; issueNumber: number } | { kind: "search"; query: string } |
+  { kind: "status" } | { kind: "resume"; inspectionNote: string };
 export type SlackThreadRoute = { channelId: string; threadTs?: string };
 export type DesignerButtonAction =
   | { kind: "start"; issueNumber: number }
@@ -21,6 +22,12 @@ export function parseDesignerCommand(value: string): DesignerCommand {
   if (input.length > 1_000 || hasControlCharacters(input)) {
     throw new Error("Use /grill <issue-number> or /grill search <query>.");
   }
+  if (/^status$/i.test(input)) return { kind: "status" };
+  const resume = /^resume\s+([\s\S]+)$/i.exec(input);
+  const inspectionNote = resume?.[1]?.trim();
+  if (inspectionNote && inspectionNote.length >= 20 && inspectionNote.length <= 1_000 && !hasControlCharacters(inspectionNote)) {
+    return { kind: "resume", inspectionNote };
+  }
   const issue = /^([1-9][0-9]*)$/.exec(input);
   if (issue?.[1]) {
     const issueNumber = Number(issue[1]);
@@ -30,7 +37,7 @@ export function parseDesignerCommand(value: string): DesignerCommand {
   const search = /^search(?:\s+([\s\S]+))?$/i.exec(input);
   const query = search?.[1]?.trim();
   if (search && query && query.length <= 512) return { kind: "search", query };
-  throw new Error("Use /grill <issue-number> or /grill search <query>.");
+  throw new Error("Use /grill <issue-number>, /grill search <query>, /grill status, or /grill resume <inspection-note> in a bound thread.");
 }
 
 export function parseDesignerButton(value: unknown): DesignerButtonAction | undefined {

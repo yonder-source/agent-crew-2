@@ -14,6 +14,15 @@ assert.deepEqual(parseConfig(codingExample.plugins.entries["agent-crew"].config)
   coding: { agentId: "coding", repositoryPath: "/workspaces/repositories/owner/repo" },
 });
 assert.deepEqual(parseConfig({ environment: " test " }), { environment: "test" });
+assert.deepEqual(parseConfig({ environment: "test", slack: { designer: {
+  agentId: "designer", channelId: "C123", userIds: ["U123"], operatorUserIds: ["U123"],
+} } }).slack.designer.operatorUserIds, ["U123"]);
+assert.throws(() => parseConfig({ environment: "test", slack: { designer: {
+  agentId: "designer", channelId: "C123", userIds: ["U123"], operatorUserIds: ["U999"],
+} } }), /Slack settings/);
+assert.throws(() => parseConfig({ environment: "test", slack: { coding: {
+  agentId: "coding", channelId: "C123", userIds: ["U123"], operatorUserIds: ["U123"],
+} } }), /Slack settings/);
 assert.throws(() => parseConfig({ environment: "test", github: { repository: "Owner/Repo" } }),
   /coding configuration is required/);
 assert.deepEqual(parseConfig({ environment: "test", github: { repository: "Owner/Repo" },

@@ -74,6 +74,20 @@ the issue body is unchanged, and rechecking Slack and Designer readiness. Keep
 the retry behind the operator-admin `agent-crew.designer.retry-start` method;
 any failed retry returns the binding to `needs-inspection`.
 
+`/grill status` is available inside the bound Slack thread to its authorized
+starter or configured Designer operator. It reports the bound issue, retained
+thread state and inspection note
+without starting a Designer turn. For `needs-inspection`, it explicitly directs
+the user not to resend the prior message or restart the turn. Configure retry
+operators separately in `slack.designer.operatorUserIds`; they must also be
+authorized Designer users. In the bound thread, `/grill resume <inspection-note>`
+requires at least 20 characters. The Controller rechecks operator identity,
+thread state, unchanged issue body, Slack connection and Designer policy before
+retrying. Only retry after checking Gateway logs and confirming the prior turn
+was rejected before dispatch; an uncertain or already-dispatched turn must stay
+in `needs-inspection`. The Slack recovery path requires no external Gateway
+access.
+
 For `/grill search <query>`, search only the configured repository using
 GitHub issue search syntax, including ordinary keywords and supported
 qualifiers such as `label:`, `assignee:`, `author:`, `is:open` and `is:closed`.

@@ -8,14 +8,20 @@ export function parseSlackSettings(value) {
     const entry = value[role];
     if (entry === undefined) continue;
     if (typeof entry !== "object" || entry === null || Array.isArray(entry) ||
-        Object.keys(entry).some((key) => !["agentId", "channelId", "userIds"].includes(key)) ||
+        Object.keys(entry).some((key) => !["agentId", "channelId", "userIds", ...(role === "designer" ? ["operatorUserIds"] : [])].includes(key)) ||
         typeof entry.agentId !== "string" || !/^[a-z][a-z0-9_-]*$/.test(entry.agentId) ||
         typeof entry.channelId !== "string" || !/^[CG][A-Z0-9]+$/.test(entry.channelId) ||
         !Array.isArray(entry.userIds) || entry.userIds.length === 0 || entry.userIds.length > 100 ||
-        entry.userIds.some((id) => typeof id !== "string" || !/^[UW][A-Z0-9]+$/.test(id))) {
+        entry.userIds.some((id) => typeof id !== "string" || !/^[UW][A-Z0-9]+$/.test(id)) ||
+        (role === "designer" && entry.operatorUserIds !== undefined &&
+          (!Array.isArray(entry.operatorUserIds) || entry.operatorUserIds.length > 100 ||
+            entry.operatorUserIds.some((id) => typeof id !== "string" || !/^[UW][A-Z0-9]+$/.test(id) ||
+              !entry.userIds.includes(id))))) {
       throw new Error("Slack settings require an agent, channel ID and authorized user IDs.");
     }
-    settings[role] = { agentId: entry.agentId, channelId: entry.channelId, userIds: [...new Set(entry.userIds)].sort() };
+    settings[role] = { agentId: entry.agentId, channelId: entry.channelId, userIds: [...new Set(entry.userIds)].sort(),
+      ...(role === "designer" && Array.isArray(entry.operatorUserIds)
+        ? { operatorUserIds: [...new Set(entry.operatorUserIds)].sort() } : {}) };
   }
   return settings;
 }

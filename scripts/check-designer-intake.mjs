@@ -28,6 +28,11 @@ const jsonResponse = (value) => new Response(JSON.stringify(value), {
 });
 
 assert.deepEqual(parseDesignerCommand(" 42 "), { kind: "issue", issueNumber: 42 });
+assert.deepEqual(parseDesignerCommand("status"), { kind: "status" });
+assert.deepEqual(parseDesignerCommand("resume Gateway logs confirm the prior request failed before dispatch."), {
+  kind: "resume", inspectionNote: "Gateway logs confirm the prior request failed before dispatch.",
+});
+assert.throws(() => parseDesignerCommand("resume retry"), /\/grill/);
 assert.deepEqual(parseDesignerCommand("search label:triage is:closed bug"), {
   kind: "search", query: "label:triage is:closed bug",
 });
@@ -303,6 +308,7 @@ function controllerHarness() {
         assert.match(params.idempotencyKey, /^designer:[0-9a-f-]{36}:/);
         return { ok: true };
       }
+      if (method === "agent-crew.designer.retry-start") return { retried: true };
       throw new Error(`Unexpected Gateway method: ${method}`);
     },
   });
@@ -311,7 +317,7 @@ function controllerHarness() {
     pluginConfig: {
       environment: "test",
       github: { repository: "owner/repo", pollIntervalMs: 60_000 },
-      slack: { designer: { agentId: "designer", channelId: "C123", userIds: ["U123"] } },
+      slack: { designer: { agentId: "designer", channelId: "C123", userIds: ["U123"], operatorUserIds: ["U123"] } },
       coding: { agentId: "coding", repositoryPath: "/fixture/repository" },
     },
     runtime: { state: { openKeyedStoreV2: () => stores } },
@@ -347,11 +353,12 @@ function controllerHarness() {
     senderId: options.senderId ?? "U123",
     isAuthorizedSender: options.authorized ?? true,
     accountId: "default",
+    messageThreadId: options.messageThreadId,
     args,
   }),
     hooks,
     interactiveRegistration,
-    gatewayMethods,
+      gatewayMethods,
   readCalls,
   searchCalls,
     updateCalls,
@@ -395,6 +402,32 @@ const nativeSlashReply = await nativeSlashController.command("search intake", {
 assert.match(nativeSlashReply.text, /ephemerally/,
   "Slack native slash session retains its authenticated originating channel");
 assert.deepEqual(nativeSlashController.searchCalls, [{ repository: "owner/repo", query: "intake" }]);
+const statusController = controllerHarness();
+statusController.reset({ ...binding(), status: "needs-inspection", inspectionNote: "Prior call was rejected before dispatch." });
+const statusReply = await statusController.command("status", {
+  from: "slack:channel:C123", channelId: "slack", senderId: "u123",
+  messageThreadId: "123.456",
+});
+assert.match(statusReply.text, /needs-inspection/);
+assert.match(statusReply.text, /Prior call was rejected before dispatch/);
+assert.equal(statusController.gatewayCalls.some(({ method }) => method === "agent"), false,
+  "Status lookup must not start or retry a Designer turn");
+const resumeReply = await statusController.command(
+  "resume Gateway logs confirm the previous request failed before dispatch and no model turn started.", {
+    from: "slack:channel:C123", channelId: "slack", senderId: "u123", messageThreadId: "123.456",
+  });
+assert.match(resumeReply.text, /retried in this thread/);
+assert.equal(statusController.gatewayCalls.at(-1).method, "agent-crew.designer.retry-start");
+const ordinaryResume = await statusController.command(
+  "resume Gateway logs confirm the previous request failed before dispatch and no model turn started.", {
+    from: "slack:channel:C123", channelId: "slack", senderId: "U999", authorized: true, messageThreadId: "123.456",
+  });
+assert.match(ordinaryResume.text, /configured users/);
+const nonThreadStatus = await statusController.command("status", {
+  from: "slack:channel:C123", channelId: "slack", senderId: "u123",
+  messageThreadId: undefined,
+});
+assert.match(nonThreadStatus.text, /bound Designer thread/);
 // Replay the pinned runtime's actual before_dispatch projection, rather than
 // jumping directly into the registered command handler as the other fixtures do.
 if (process.argv[2]) {
@@ -590,7 +623,7 @@ controller.reset({ ...binding(), status: "needs-inspection" });
 delete controller.retained().proposal;
 let retryStartResult;
 await retryStartMethod.handler({
-  params: { channelId: "C123", threadTs: "123.456", inspectionNote: "Gateway rejected the prior turn before dispatch." },
+  params: { channelId: "C123", threadTs: "123.456", inspectionNote: "Gateway rejected the prior turn before dispatch.", operatorUserId: "U123" },
   respond: (ok, value, error) => { retryStartResult = { ok, value, error }; },
 });
 assert.equal(retryStartResult.ok, true);
@@ -598,10 +631,18 @@ assert.equal(retryStartResult.value.retried, true);
 assert.equal(controller.retained().status, "active");
 assert.match(controller.gatewayCalls.find(call => call.method === "agent").params.idempotencyKey,
   /^designer:[0-9a-f-]{36}:operator-retry:/);
+controller.reset({ ...binding(), status: "needs-inspection" });
+delete controller.retained().proposal;
+await retryStartMethod.handler({
+  params: { channelId: "C123", threadTs: "123.456", inspectionNote: "Gateway rejected the prior turn before dispatch.", operatorUserId: "U999" },
+  respond: (ok, value, error) => { retryStartResult = { ok, value, error }; },
+});
+assert.equal(retryStartResult.ok, false, "The retry RPC must verify the configured operator identity itself");
+assert.equal(controller.gatewayCalls.some(call => call.method === "agent"), false);
 controller.reset({ ...binding(), status: "needs-inspection", issueBodyHash: "0".repeat(64) });
 delete controller.retained().proposal;
 await retryStartMethod.handler({
-  params: { channelId: "C123", threadTs: "123.456", inspectionNote: "Gateway rejected the prior turn before dispatch." },
+  params: { channelId: "C123", threadTs: "123.456", inspectionNote: "Gateway rejected the prior turn before dispatch.", operatorUserId: "U123" },
   respond: (ok, value, error) => { retryStartResult = { ok, value, error }; },
 });
 assert.equal(retryStartResult.ok, false, "Changed issues must block recovery of an inspected thread");

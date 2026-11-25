@@ -9,6 +9,7 @@ const fields = [
   ["designerAgentId", "Designer agent"],
   ["designerChannelId", "Designer Slack channel ID"],
   ["designerUserIds", "Designer authorized Slack user IDs"],
+  ["designerOperatorUserIds", "Designer operator Slack user IDs"],
   ["pollIntervalMs", "Polling interval (milliseconds)"],
   ["tokenBudget", "Coding task token budget"],
 ];

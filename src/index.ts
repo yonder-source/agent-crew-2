@@ -45,34 +45,36 @@ type WorkflowStatus = typeof WORKFLOW_STATUSES[number];
 const LOCKED = new Set(["starting", "active", "waiting", "completed", "needs-inspection", "abandoned"]);
 const DRAFT_FIELDS = [
   "githubAppId", "repository", "installationId", "repositoryPath", "codingAgentId", "designerAgentId",
-  "codingChannelId", "designerChannelId", "codingUserIds", "designerUserIds", "pollIntervalMs", "tokenBudget",
+  "codingChannelId", "designerChannelId", "codingUserIds", "designerUserIds", "designerOperatorUserIds", "pollIntervalMs", "tokenBudget",
 ] as const;
 const DRAFT_FIELD_SET = new Set<string>(DRAFT_FIELDS);
 type SetupDraft = Omit<Record<typeof DRAFT_FIELDS[number], string>, "installationId"> & { installationId?: string };
 
 function parseSetupDraft(value: unknown): SetupDraft {
   if (!isRecord(value) || Object.keys(value).some((key) => !DRAFT_FIELD_SET.has(key)) ||
-      Object.keys(value).length < DRAFT_FIELDS.length - 2 || Object.keys(value).length > DRAFT_FIELDS.length) {
+      Object.keys(value).length < DRAFT_FIELDS.length - 3 || Object.keys(value).length > DRAFT_FIELDS.length) {
     throw new Error("Invalid setup draft");
   }
   const { githubAppId, repository, repositoryPath, codingAgentId, designerAgentId,
     codingChannelId, designerChannelId, codingUserIds, designerUserIds, tokenBudget } = value;
+  const designerOperatorUserIds = Object.hasOwn(value, "designerOperatorUserIds") ? value.designerOperatorUserIds : "";
   const installationId = Object.hasOwn(value, "installationId") ? value.installationId : "";
   const pollIntervalMs = Object.hasOwn(value, "pollIntervalMs") ? value.pollIntervalMs : "60000";
   if (typeof githubAppId !== "string" || typeof repository !== "string" || typeof installationId !== "string" ||
       typeof repositoryPath !== "string" || typeof codingAgentId !== "string" ||
       typeof designerAgentId !== "string" || typeof codingChannelId !== "string" ||
       typeof designerChannelId !== "string" || typeof codingUserIds !== "string" ||
-      typeof designerUserIds !== "string" || typeof pollIntervalMs !== "string" ||
+      typeof designerUserIds !== "string" || typeof designerOperatorUserIds !== "string" || typeof pollIntervalMs !== "string" ||
       typeof tokenBudget !== "string" ||
-      DRAFT_FIELDS.some((field) => (field !== "installationId" && field !== "pollIntervalMs" && typeof value[field] !== "string") ||
-        (typeof value[field] === "string" && value[field].length > 1024))) {
+      DRAFT_FIELDS.some((field) => (field !== "installationId" && field !== "pollIntervalMs" &&
+        field !== "designerOperatorUserIds" && typeof value[field] !== "string") ||
+        (typeof value[field] === "string" && value[field].length > 1024)) || designerOperatorUserIds.length > 1024) {
     throw new Error("Invalid setup draft");
   }
   return {
     githubAppId, repository, ...(Object.hasOwn(value, "installationId") ? { installationId } : {}),
     repositoryPath, codingAgentId, designerAgentId,
-    codingChannelId, designerChannelId, codingUserIds, designerUserIds, pollIntervalMs, tokenBudget,
+    codingChannelId, designerChannelId, codingUserIds, designerUserIds, designerOperatorUserIds, pollIntervalMs, tokenBudget,
   };
 }
 
@@ -1639,16 +1641,58 @@ export default definePluginEntry({
           return designerCommandReply("Designer intake is available only to configured users in its configured Slack channel.");
         }
         try {
+          const command = parseDesignerCommand(context.args ?? "");
+          if (command.kind === "status") {
+            const threadTs = typeof context.messageThreadId === "string" || typeof context.messageThreadId === "number"
+              ? String(context.messageThreadId)
+              : undefined;
+            if (!threadTs || !/^\d{1,20}\.\d{1,9}$/.test(threadTs)) {
+              return designerCommandReply("Run /grill status from the bound Designer thread.");
+            }
+            const binding = await readDesignerThread(channelId, threadTs);
+            if (!binding || (binding.startedBy !== userId && !setting.operatorUserIds?.includes(userId))) {
+              return designerCommandReply("No Designer thread binding was found for this request.");
+            }
+            const issueUrl = `https://github.com/${binding.repository}/issues/${String(binding.issueNumber)}`;
+            const state = binding.status === "needs-inspection"
+              ? "Needs operator inspection. Do not resend or restart blindly. A configured operator may use /grill resume after confirming the prior turn was not dispatched."
+              : binding.status === "writing"
+                ? "Writing the approved issue body; verify GitHub before retrying if the result is unclear."
+                : binding.status === "confirmed"
+                  ? "Issue body update was confirmed. Apply the ready-for-agent label separately if appropriate."
+                  : binding.proposal
+                    ? "Active; a proposal is awaiting your decision in this thread."
+                    : "Active; continue the requirements discussion in this thread.";
+            const inspection = binding.status === "needs-inspection" && binding.inspectionNote
+              ? ` Inspection note: ${binding.inspectionNote}`
+              : "";
+            return designerCommandReply(`Designer status: ${binding.status}. <${issueUrl}|${binding.repository}#${String(binding.issueNumber)}>. ${state}${inspection}`);
+          }
+          if (command.kind === "resume") {
+            if (!setting.operatorUserIds?.includes(userId)) {
+              return designerCommandReply("Only configured Designer operators can retry an inspected thread.");
+            }
+            const threadTs = typeof context.messageThreadId === "string" || typeof context.messageThreadId === "number"
+              ? String(context.messageThreadId)
+              : undefined;
+            if (!threadTs || !/^\d{1,20}\.\d{1,9}$/.test(threadTs)) {
+              return designerCommandReply("Run /grill resume with an inspection note in the bound thread.");
+            }
+            await call("agent-crew.designer.retry-start", {
+              channelId, threadTs, inspectionNote: command.inspectionNote, operatorUserId: userId,
+            });
+            return designerCommandReply("Inspected Designer startup was retried in this thread.");
+          }
           if (!await validateDesignerSlack()) {
             return designerCommandReply("Designer Slack readiness checks failed; no issue was read or conversation started.");
           }
           if (!await validateDesignerAgent()) return designerCommandReply("Designer agent must have all tools denied before intake can start.");
-          const command = parseDesignerCommand(context.args ?? "");
           if (command.kind === "issue") {
             const issue = await issueProvider.readIssue(config.github.repository, command.issueNumber);
             await startGrilling(issue, channelId, userId, context.accountId ?? "default");
             return designerCommandReply(`Started a new grilling thread for ${issue.repository}#${String(issue.number)}.`);
           }
+          if (command.kind !== "search") return designerCommandReply("Unsupported Designer command.");
           const results = await issueProvider.searchIssues(config.github.repository, command.query);
           if (results.totalCount === 0) return designerCommandReply("No matching issues were found in the configured repository.");
           if (results.totalCount > 10 || results.issues.length > 10) {
@@ -1833,6 +1877,7 @@ export default definePluginEntry({
             designerAgentId: config.slack?.designer?.agentId ?? "",
             designerChannelId: config.slack?.designer?.channelId ?? "",
             designerUserIds: config.slack?.designer?.userIds.join(", ") ?? "",
+            designerOperatorUserIds: config.slack?.designer?.operatorUserIds?.join(", ") ?? "",
           },
         });
       } catch {
@@ -2352,8 +2397,12 @@ export default definePluginEntry({
       try {
         if (!isRecord(params) || typeof params.channelId !== "string" || typeof params.threadTs !== "string" ||
             typeof params.inspectionNote !== "string" || params.inspectionNote.trim().length < 20 ||
-            params.inspectionNote.length > 2_000) throw new Error("An inspection note, channel ID and thread timestamp are required.");
+            params.inspectionNote.length > 2_000 || typeof params.operatorUserId !== "string") {
+          throw new Error("An authorized operator, inspection note, channel ID and thread timestamp are required.");
+        }
         const setting = config.slack?.designer;
+        if (!setting?.operatorUserIds?.includes(params.operatorUserId) ||
+            !setting.userIds.includes(params.operatorUserId)) throw new Error("Designer operator is not configured.");
         if (!setting || !config.github || params.channelId !== setting.channelId ||
             !/^\d{1,20}\.\d{1,9}$/.test(params.threadTs)) throw new Error("Designer retry route is invalid.");
         const binding = await readDesignerThread(params.channelId, params.threadTs);

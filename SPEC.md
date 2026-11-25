@@ -119,7 +119,10 @@ calls and results; operator preview inventory alone does not establish access.
 
 WBS4.5 provides basic Slack Socket Mode setup and coding-task interaction.
 Configure separate coding and designer agents, Slack channel IDs and authorized
-Slack user IDs. Designer issue grilling follows [WBS6.5](docs/restart/wbs6.5.md).
+Slack user IDs. Designer issue grilling follows [WBS6.5](docs/restart/wbs6.5.md),
+including thread-scoped `/grill status` for its authorized starter. A
+`needs-inspection` status explains that the prior turn must not be replayed and
+includes the recorded inspection note when available.
 Store Slack credentials
 as mounted secrets and show their availability without returning secret values.
 The optional local Slack overlay mounts separate bot and app token files only
@@ -296,6 +299,19 @@ inspection note, a `needs-inspection` binding without a proposal, the configured
 channel/repository/agent, healthy Slack and Designer policy, and an unchanged
 issue body before reactivating the binding and dispatching a new uniquely keyed
 turn. Failed retries return the binding to `needs-inspection`.
+Expose a read-only `/grill status` command in the bound Slack thread to its
+authorized starter or configured Designer operator. Report the bound issue,
+state and inspection note; for `needs-inspection`, say not to resend or restart
+the prior turn.
+
+Configure retry operators separately in `slack.designer.operatorUserIds`; an
+operator must also remain in the authorized Designer user list. From the bound
+thread, `/grill resume <inspection-note>` requires at least 20 characters. The
+Controller rechecks operator identity, thread state, unchanged issue body, Slack
+connection and Designer policy before retrying. Only retry after confirming the
+previous turn was rejected before dispatch; uncertain or already-dispatched
+turns stay in `needs-inspection`. This Slack path requires no external Gateway
+access.
 
 Apply a shared configurable per-task token budget, accumulating usage across
 coding turns, resumption, model retries and compaction to the extent reliably
