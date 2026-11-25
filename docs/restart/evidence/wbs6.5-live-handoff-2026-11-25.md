@@ -87,3 +87,32 @@ An authorized Slack App administrator must register `/grill` for the Yonder
 Source workspace, with Socket Mode enabled and Interactivity enabled. Confirm
 that the manifest targets the existing app/bot and retains the current bot
 OAuth scopes and app-level token.
+
+## Setup Apply recovery
+
+The first live Setup Apply attempt was blocked by retained issue
+`yonder-source/disposable-test-repo#8` publication state. The retained PR
+operation was `retry-approved`, while the Controller conservatively blocked
+connection/polling Apply until the uncertain operation was reconciled.
+
+Live GitHub lookup verified open draft PR #9:
+
+- base: `main`;
+- head: `openclaw/agent-crew-issue-8`;
+- head SHA:
+  `329407920426f96fce18f7d924c48ce53c1c9d4f`;
+- state: open and draft;
+- title and base/head matched the retained operation.
+
+The existing retained session was backed up before recovery. Its PR operation
+was reconciled to `confirmed` with the verified PR identity; no issue body,
+coding job, branch or PR was recreated or rewritten. The issue #8 session
+reported no active run.
+
+After recovery:
+
+- setup polling resumed with `running: true`;
+- live setup validation passed;
+- Setup Apply returned `Connection is already active; scheduling checks
+  passed`;
+- activation remained false because the active configuration was unchanged.
