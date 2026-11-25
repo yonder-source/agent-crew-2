@@ -168,6 +168,12 @@ found the running Gateway is not ready: native commands are disabled, the
 Designer channel is not allowlisted, and the Designer agent does not deny all
 tools. It records readiness only; no live request or issue write has been run.
 
+The [2026-11-25 live handoff](evidence/wbs6.5-live-handoff-2026-11-25.md)
+deployed the feature, applied the Designer channel/native-command/tool policy,
+created a disposable issue and verified `/grill` registration in the running
+Gateway. The authorized human was unavailable, so the native Slack invocation
+and confirmed issue write remain live acceptance work.
+
 **Done when:** A human can inspect the Slack thread and the matching updated
 GitHub issue. Evidence demonstrates the explicit confirmation gate and the
 separate human-controlled `ready for agent` handoff.
