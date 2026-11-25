@@ -308,10 +308,10 @@ Configure retry operators separately in `slack.designer.operatorUserIds`; an
 operator must also remain in the authorized Designer user list. From the bound
 thread, `/grill resume <inspection-note>` requires at least 20 characters. The
 Controller rechecks operator identity, thread state, unchanged issue body, Slack
-connection and Designer policy before retrying. Only retry after confirming the
-previous turn was rejected before dispatch; uncertain or already-dispatched
-turns stay in `needs-inspection`. This Slack path requires no external Gateway
-access.
+connection and Designer policy before retrying. The Controller also requires
+the original Designer session to be absent before retrying; an existing or
+unreadable session remains in `needs-inspection` for local operator inspection.
+This Slack path requires no external Gateway access.
 
 Apply a shared configurable per-task token budget, accumulating usage across
 coding turns, resumption, model retries and compaction to the extent reliably

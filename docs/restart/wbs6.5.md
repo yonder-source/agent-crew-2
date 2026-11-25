@@ -83,10 +83,9 @@ operators separately in `slack.designer.operatorUserIds`; they must also be
 authorized Designer users. In the bound thread, `/grill resume <inspection-note>`
 requires at least 20 characters. The Controller rechecks operator identity,
 thread state, unchanged issue body, Slack connection and Designer policy before
-retrying. Only retry after checking Gateway logs and confirming the prior turn
-was rejected before dispatch; an uncertain or already-dispatched turn must stay
-in `needs-inspection`. The Slack recovery path requires no external Gateway
-access.
+retrying. It also requires the original Designer session to be absent; an
+existing or unreadable session remains in `needs-inspection` for local operator
+inspection. The Slack recovery path requires no external Gateway access.
 
 For `/grill search <query>`, search only the configured repository using
 GitHub issue search syntax, including ordinary keywords and supported

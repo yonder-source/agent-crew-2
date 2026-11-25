@@ -1655,7 +1655,7 @@ export default definePluginEntry({
             }
             const issueUrl = `https://github.com/${binding.repository}/issues/${String(binding.issueNumber)}`;
             const state = binding.status === "needs-inspection"
-              ? "Needs operator inspection. Do not resend or restart blindly. A configured operator may use /grill resume after confirming the prior turn was not dispatched."
+              ? "Needs operator inspection. Do not resend or restart blindly. A configured operator may use /grill resume; the Controller only retries when the original Designer session is confirmed absent."
               : binding.status === "writing"
                 ? "Writing the approved issue body; verify GitHub before retrying if the result is unclear."
                 : binding.status === "confirmed"
@@ -2415,6 +2415,11 @@ export default definePluginEntry({
         claimedKey = key;
         if (!await validateDesignerSlack() || !await validateDesignerAgent()) {
           throw new Error("Designer readiness checks failed; startup was not retried.");
+        }
+        const sessionKey = designerSessionKey(binding.agentId, binding.channelId, binding.threadTs);
+        const priorSession: unknown = await call("sessions.describe", { key: sessionKey });
+        if (!isRecord(priorSession) || priorSession.session !== null) {
+          throw new Error("A Designer session exists or its state is unavailable; inspect the Gateway locally before retrying.");
         }
         const issue = await issueProvider.readIssue(binding.repository, binding.issueNumber);
         const issueBodyHash = createHash("sha256").update(issue.body ?? "").digest("hex");

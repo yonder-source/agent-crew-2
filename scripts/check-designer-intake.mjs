@@ -232,6 +232,7 @@ function controllerHarness() {
   let hasUpdated = false;
   let updateFailure;
   let readFailure;
+  let priorDesignerSession = null;
   let searchResults = { issues: [], totalCount: 0 };
   let rootSequence = 124;
   let commandHandler;
@@ -309,6 +310,7 @@ function controllerHarness() {
         return { ok: true };
       }
       if (method === "agent-crew.designer.retry-start") return { retried: true };
+      if (method === "sessions.describe") return { session: priorDesignerSession };
       throw new Error(`Unexpected Gateway method: ${method}`);
     },
   });
@@ -375,6 +377,7 @@ function controllerHarness() {
       hasUpdated = false;
       updateFailure = undefined;
       readFailure = undefined;
+      priorDesignerSession = null;
       searchResults = { issues: [], totalCount: 0 };
       readCalls.length = 0;
       searchCalls.length = 0;
@@ -383,6 +386,7 @@ function controllerHarness() {
       slackReplies.length = 0;
     },
     setIssueBody(value) { issueBody = value; },
+    setPriorDesignerSession(value) { priorDesignerSession = value; },
     setReadBackBody(value) { readBackBody = value; },
     setSearchResults(value) { searchResults = value; },
     failRead(error) { readFailure = error; },
@@ -631,6 +635,15 @@ assert.equal(retryStartResult.value.retried, true);
 assert.equal(controller.retained().status, "active");
 assert.match(controller.gatewayCalls.find(call => call.method === "agent").params.idempotencyKey,
   /^designer:[0-9a-f-]{36}:operator-retry:/);
+controller.reset({ ...binding(), status: "needs-inspection" });
+delete controller.retained().proposal;
+controller.setPriorDesignerSession({ lastRunId: "uncertain-run" });
+await retryStartMethod.handler({
+  params: { channelId: "C123", threadTs: "123.456", inspectionNote: "Gateway logs suggest dispatch may have started, so inspect this session.", operatorUserId: "U123" },
+  respond: (ok, value, error) => { retryStartResult = { ok, value, error }; },
+});
+assert.equal(retryStartResult.ok, false, "A retained Designer session must prevent automatic replay");
+assert.equal(controller.gatewayCalls.some(call => call.method === "agent"), false);
 controller.reset({ ...binding(), status: "needs-inspection" });
 delete controller.retained().proposal;
 await retryStartMethod.handler({
