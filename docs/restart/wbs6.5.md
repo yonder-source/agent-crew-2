@@ -37,6 +37,13 @@ Designer intake is configured. Install `/grill` in the Slack App manifest and
 route its Socket Mode command events to the Gateway; App manifest registration
 is an operator step and is not performed by Apply.
 
+The repository ships
+[`slack-app-manifest.example.json`](../../infra/local-dev/openclaw/slack-app-manifest.example.json)
+with the `/grill` slash-command registration. Slack App manifest updates are
+performed by an authorized Slack App administrator. The manifest must retain
+the existing bot OAuth scopes and Socket Mode app-level token; updating a
+different app or team is unsafe.
+
 Keep the configured Designer agent's tool policy read-only with no general
 tools; the Controller supplies the bound issue and repository guidance as
 untrusted context and owns all GitHub effects. The local OpenClaw example

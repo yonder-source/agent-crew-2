@@ -67,3 +67,23 @@ The next human action is:
    `ready for agent` label, coding job or publication.
 
 Until then, WBS6.5 live acceptance remains open.
+
+## 2026-11-25 slash-command ingress diagnosis
+
+The live native command list reported `/grill` as registered by the pinned
+plugin, and the Designer channel config and tool policy were present. However,
+Slack returned the ordinary-message fallback:
+
+`Start issue clarification with /grill <issue-number> or /grill search <query>.`
+
+This means `/grill search intake` entered the Gateway as ordinary Slack message
+content instead of a native slash-command payload. The pinned runtime and
+plugin list are not sufficient evidence that the external Slack App has a
+`/grill` Slash Command configured.
+
+The external App manifest is now represented by
+[`slack-app-manifest.example.json`](../../../infra/local-dev/openclaw/slack-app-manifest.example.json).
+An authorized Slack App administrator must register `/grill` for the Yonder
+Source workspace, with Socket Mode enabled and Interactivity enabled. Confirm
+that the manifest targets the existing app/bot and retains the current bot
+OAuth scopes and app-level token.
