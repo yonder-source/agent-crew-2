@@ -1,3 +1,4 @@
+import { normalizeSlackUserId } from "../dist/slack-task-reply.js";
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -64,6 +65,7 @@ assert.equal(isCurrentDesignerProposal({ ...activeBinding, status: "writing" }, 
 const authorization = { userId: "U123", isAuthorizedSender: true, channelId: "C123",
   configuredChannelId: "C123", authorizedUserIds: ["U123"] };
 assert.equal(isDesignerButtonAuthorized(authorization), true);
+assert.equal(isDesignerButtonAuthorized({ ...authorization, userId: "u123" }), true);
 assert.equal(isDesignerButtonAuthorized({ ...authorization, isAuthorizedSender: false }), false);
 assert.equal(isDesignerButtonAuthorized({ ...authorization, userId: "U999" }), false);
 assert.equal(isDesignerButtonAuthorized({ ...authorization, channelId: "C999" }), false);
@@ -218,6 +220,8 @@ function controllerHarness() {
   const updateCalls = [];
   const gatewayCalls = [];
   const slackReplies = [];
+  const stateWrites = [];
+  const stateUpdates = [];
   let issueBody = originalBody;
   let readBackBody;
   let hasUpdated = false;
@@ -228,15 +232,18 @@ function controllerHarness() {
   let commandHandler;
   let interactiveHandler;
   let interactiveRegistration;
+  const gatewayMethods = new Map();
   const hooks = new Map();
   const stores = {
     async lookup(key) { return entries.get(key); },
-    async register(key, value) {
+    async register(key, value, options) {
+      stateWrites.push({ key, value, options });
       entries.set(key, value);
       versions.set(key, (versions.get(key) ?? 0) + 1);
     },
     async observe(key) { return { value: entries.get(key), comparison: versions.get(key) ?? 0 }; },
-    async compareAndApply(key, comparison, update) {
+    async compareAndApply(key, comparison, update, options) {
+      stateUpdates.push({ update, options });
       if (versions.get(key) !== comparison) return { status: "conflict" };
       entries.set(key, update.value);
       versions.set(key, comparison + 1);
@@ -244,7 +251,7 @@ function controllerHarness() {
     },
   };
   const context = createContext({
-    assert, Error, createHash, randomUUID, performance, parseConfig,
+    assert, Error, createHash, randomUUID, performance, parseConfig, normalizeSlackUserId,
     designerIssuePrompt, designerSessionKey, isCurrentDesignerProposal, isDesignerButtonAuthorized,
     parseDesignerButton, parseDesignerCommand, parseDesignerProposal, parseSlackCommandChannel, parseSlackThreadRoute,
     postDesignerProposal: async (_channel, _thread, id, body) => { slackReplies.push({ kind: "proposal", id, body }); },
@@ -291,7 +298,11 @@ function controllerHarness() {
       if (method === "config.get") return {
         config: { agents: { entries: { designer: { tools: { deny: ["*"] } } } } },
       };
-      if (method === "agent") return { ok: true };
+      if (method === "agent") {
+        assert.equal(typeof params.idempotencyKey, "string", "Designer turns require an idempotency key");
+        assert.match(params.idempotencyKey, /^designer:[0-9a-f-]{36}:/);
+        return { ok: true };
+      }
       throw new Error(`Unexpected Gateway method: ${method}`);
     },
   });
@@ -306,7 +317,7 @@ function controllerHarness() {
     runtime: { state: { openKeyedStoreV2: () => stores } },
     session: { state: { registerSessionExtension() {} } },
     registerTool() {},
-    registerGatewayMethod() {},
+    registerGatewayMethod(name, handler, options) { gatewayMethods.set(name, { handler, options }); },
     registerCommand(value) { commandHandler = value; },
     registerInteractiveHandler(value) {
       interactiveRegistration = value;
@@ -331,18 +342,23 @@ function controllerHarness() {
   command: (args, options = {}) => commandHandler.handler({
     channel: "slack",
     from: options.from ?? "slack:channel:C123",
+    channelId: options.channelId,
+    sessionKey: options.sessionKey,
     senderId: options.senderId ?? "U123",
     isAuthorizedSender: options.authorized ?? true,
     accountId: "default",
     args,
   }),
     hooks,
-  interactiveRegistration,
+    interactiveRegistration,
+    gatewayMethods,
   readCalls,
   searchCalls,
     updateCalls,
     gatewayCalls,
     slackReplies,
+    stateWrites,
+    stateUpdates,
     retained: () => entries.get(designerKey),
     reset(bindingValue = binding()) {
       entries.set(designerKey, bindingValue);
@@ -368,6 +384,61 @@ function controllerHarness() {
 }
 
 const controller = controllerHarness();
+const nativeSlashController = controllerHarness();
+nativeSlashController.setSearchResults({ issues: [{ number: 1, title: "Issue 1", body: "Body", repository: "owner/repo", labels: [] }], totalCount: 1 });
+const nativeSlashReply = await nativeSlashController.command("search intake", {
+  from: "slack:channel:C123",
+  channelId: "slack",
+  senderId: "u123",
+  sessionKey: "agent:main:slack:channel:c123",
+});
+assert.match(nativeSlashReply.text, /ephemerally/,
+  "Slack native slash session retains its authenticated originating channel");
+assert.deepEqual(nativeSlashController.searchCalls, [{ repository: "owner/repo", query: "intake" }]);
+// Replay the pinned runtime's actual before_dispatch projection, rather than
+// jumping directly into the registered command handler as the other fixtures do.
+if (process.argv[2]) {
+  const runtime = readFileSync(process.argv[2], "utf8");
+  const start = runtime.indexOf("return hookRunner.runBeforeDispatch({");
+  const end = runtime.indexOf("pluginSubagentRequester);", start);
+  assert.ok(start !== -1 && end !== -1, "Pinned native ingress hook seam changed");
+  const project = runtime.slice(start + "return ".length, end + "pluginSubagentRequester);".length);
+  for (const [source, authorized, kind, commandName, passes] of [
+    ["native", true, "plugin", "grill", true],
+    ["message", true, "plugin", "grill", false],
+    ["text", true, "plugin", "grill", false],
+    ["native", false, "plugin", "grill", false],
+    ["native", true, "non-plugin", "grill", false],
+    ["native", true, "plugin", "other", false],
+  ]) {
+    const ingress = controllerHarness();
+    const selection = Symbol.for("openclaw.pluginCommandDispatch");
+    const projected = createContext({
+      ctx: {},
+      resolveCommandTurnContext: () => ({ kind: source, authorized, commandName }),
+      PLUGIN_COMMAND_DISPATCH: selection,
+      params: { replyOptions: { [selection]: { kind } } },
+      hookRunner: { runBeforeDispatch: ingress.hooks.get("before_dispatch") },
+      replyContext: { sessionKey: "agent:main:slack:channel:c123", senderId: "U123" },
+      beforeDispatchSessionKey: "agent:main:slack:channel:c123",
+      hookContext: { content: "/grill search intake", body: "/grill search intake", channelId: "slack", accountId: "default" },
+      state: { hookState: { inboundClaimContext: { conversationId: "slack:C123" } }, assertCurrentBindingRoute() {} },
+      withClaimingHookAdmission: (value) => value,
+      pluginSubagentRequester: {},
+    });
+    const takeover = await runInContext(project, projected);
+    if (passes) {
+      assert.equal(takeover, undefined, "Native /grill must reach its registered command handler");
+      await ingress.command("search intake");
+      assert.equal(ingress.searchCalls.length, 1);
+      assert.equal(ingress.gatewayCalls.some(({ method }) => method === "agent"), false);
+    } else {
+      assert.equal(takeover?.handled, true);
+      assert.match(takeover.text, /Start issue clarification/);
+      assert.equal(ingress.searchCalls.length, 0);
+    }
+  }
+}
 assert.equal(typeof controller.hooks.get("message_sending"), "function");
 assert.equal(controller.interactiveRegistration.channel, "slack");
 assert.equal(controller.interactiveRegistration.namespace, "agent-crew");
@@ -381,6 +452,8 @@ assert.equal(controller.readCalls.length, 0, "Malformed issue references must no
 commandReply = await controller.command("7");
 assert.match(commandReply.text, /Started a new grilling thread/);
 assert.deepEqual(controller.readCalls, [{ repository: "owner/repo", number: 7 }]);
+assert.equal(controller.stateWrites.at(-1).options, undefined,
+  "Retained Designer bindings must not pass a per-write TTL");
 await controller.command("7");
 assert.equal(controller.readCalls.length, 2, "Every explicit issue selection starts a new request");
 
@@ -397,6 +470,8 @@ assert.equal(controller.readCalls.length, 0, "Unauthorized search-result clicks 
 let actionReply = await controller.action("start", "7");
 assert.equal(actionReply.handled, true);
 assert.deepEqual(controller.readCalls, [{ repository: "owner/repo", number: 7 }]);
+assert.equal(controller.stateWrites.at(-1).options, undefined,
+  "Search result selection must write retained Designer state without TTL options");
 assert.equal(controller.gatewayCalls.filter(call => call.method === "agent").length, 1);
 
 controller.reset();
@@ -507,5 +582,30 @@ assert.equal(controller.gatewayCalls.some(call => call.method === "tools.invoke"
 "Designer confirmation must not start coding or publication");
 await controller.action("confirm");
 assert.equal(controller.updateCalls.length, 1, "A completed confirmation must not repeat the GitHub write");
+
+const retryStartMethod = controller.gatewayMethods.get("agent-crew.designer.retry-start");
+assert.ok(retryStartMethod);
+assert.equal(retryStartMethod.options.scope, "operator.admin");
+controller.reset({ ...binding(), status: "needs-inspection" });
+delete controller.retained().proposal;
+let retryStartResult;
+await retryStartMethod.handler({
+  params: { channelId: "C123", threadTs: "123.456", inspectionNote: "Gateway rejected the prior turn before dispatch." },
+  respond: (ok, value, error) => { retryStartResult = { ok, value, error }; },
+});
+assert.equal(retryStartResult.ok, true);
+assert.equal(retryStartResult.value.retried, true);
+assert.equal(controller.retained().status, "active");
+assert.match(controller.gatewayCalls.find(call => call.method === "agent").params.idempotencyKey,
+  /^designer:[0-9a-f-]{36}:operator-retry:/);
+controller.reset({ ...binding(), status: "needs-inspection", issueBodyHash: "0".repeat(64) });
+delete controller.retained().proposal;
+await retryStartMethod.handler({
+  params: { channelId: "C123", threadTs: "123.456", inspectionNote: "Gateway rejected the prior turn before dispatch." },
+  respond: (ok, value, error) => { retryStartResult = { ok, value, error }; },
+});
+assert.equal(retryStartResult.ok, false, "Changed issues must block recovery of an inspected thread");
+assert.equal(controller.gatewayCalls.some(call => call.method === "agent"), false);
+assert.equal(controller.retained().status, "needs-inspection");
 
 console.log("WBS6.5 fixtures passed: bounded commands/search, controller confirmation safety, setup config and Slack delivery blocks.");

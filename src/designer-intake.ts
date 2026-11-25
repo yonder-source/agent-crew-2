@@ -1,3 +1,4 @@
+import { normalizeSlackUserId } from "./slack-task-reply.js";
 import type { GitHubIssue } from "./github-issues.js";
 
 export type DesignerCommand = { kind: "issue"; issueNumber: number } | { kind: "search"; query: string };
@@ -53,8 +54,9 @@ export function isDesignerButtonAuthorized(input: {
   configuredChannelId: string;
   authorizedUserIds: readonly string[];
 }): boolean {
-  return input.isAuthorizedSender === true && typeof input.userId === "string" &&
-    input.authorizedUserIds.includes(input.userId) && input.channelId === input.configuredChannelId;
+  const userId = normalizeSlackUserId(input.userId);
+  return input.isAuthorizedSender === true && userId !== undefined &&
+    input.authorizedUserIds.includes(userId) && input.channelId === input.configuredChannelId;
 }
 
 export function isCurrentDesignerProposal(binding: {

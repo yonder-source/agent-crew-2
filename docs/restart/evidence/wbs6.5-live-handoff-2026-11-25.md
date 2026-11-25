@@ -76,17 +76,38 @@ Slack returned the ordinary-message fallback:
 
 `Start issue clarification with /grill <issue-number> or /grill search <query>.`
 
-This means `/grill search intake` entered the Gateway as ordinary Slack message
-content instead of a native slash-command payload. The pinned runtime and
-plugin list are not sufficient evidence that the external Slack App has a
-`/grill` Slash Command configured.
+The fallback alone does not identify the ingress type. Subsequent read-only
+inspection found four failed native command exchanges, including 02:56:01 UTC
+(10:56 Asia/Taipei): assistant transcript messages use `model: "command"` and
+command-reply keys containing `slash:<user>` and ending in `:before-dispatch`.
+The earlier conclusion that registration was missing was incorrect.
+
+The pinned runtime invokes `before_dispatch` before plugin command execution.
+Agent Crew's generic Designer-channel guard therefore intercepted the native
+command before its handler could search. The runtime hook did not expose trusted
+command ownership, so a text-prefix bypass would also allow ordinary messages.
 
 The external App manifest is now represented by
 [`slack-app-manifest.example.json`](../../../infra/local-dev/openclaw/slack-app-manifest.example.json).
-An authorized Slack App administrator must register `/grill` for the Yonder
-Source workspace, with Socket Mode enabled and Interactivity enabled. Confirm
-that the manifest targets the existing app/bot and retains the current bot
-OAuth scopes and app-level token.
+It records the required Slack settings; missing registration was not the cause
+of these failed exchanges.
+
+### Native ingress correction
+
+`patch-openclaw-native-ingress.mjs` checks the pinned dispatcher hash and a
+unique anchor before adding `nativePluginCommand` to the host hook context.
+The value is present only for an authorized native turn with a prepared plugin
+dispatch. Agent Crew defers `/grill` to its registered handler using that field;
+the handler retains its channel/user authorization and readiness checks.
+
+The Designer fixture now replays the actual runtime hook projection before
+command dispatch. Against the original dispatcher it fails with the reported
+fallback; against the patched copy it reaches search once without starting a
+Designer turn. Ordinary message/text commands, unauthorized native turns,
+non-plugin dispatch and other command names remain intercepted. The Docker
+checks target requires this runtime-source fixture, and image builds apply the
+hash-checked patch. These are local regression results; the running Gateway has
+not been rebuilt for this correction and live Slack acceptance remains pending.
 
 ## Setup Apply recovery
 
@@ -116,3 +137,67 @@ After recovery:
 - Setup Apply returned `Connection is already active; scheduling checks
   passed`;
 - activation remained false because the active configuration was unchanged.
+
+## Live authorization correction — 2026-11-25 11:42 Asia/Taipei
+
+The diagnostic command handler received `channel: slack`, `channelId: slack`,
+`from: slack:channel:C0CCRN11318`, canonical channel session key,
+`senderId: u0au1qth04t`, and `isAuthorizedSender: true`. The derived channel
+matched configuration, while the uppercase configured user did not match the
+lowercase sender. This explains the configured-user/channel refusal.
+
+Authenticated user IDs are now validated and canonicalized to uppercase at
+command, interactive and task-thread ingress. Both Designer and coding thread
+replies share this normalization. Identity still comes from host context; event
+and context identities must match after normalization. Temporary diagnostic
+logging was removed. The registered handler replays the actual lowercase
+command context; button and thread fixtures cover the same variation. The
+button regression failed before the correction; focused Designer and task-reply
+fixtures, build and lint pass afterward. Live Slack acceptance remains pending.
+
+The corrected image was deployed with base, setup and Slack Compose overlays.
+Gateway health is healthy and Slack Socket Mode reconnected at
+2026-11-25 11:45:44 Asia/Taipei. Real `/grill search intake` acceptance remains
+pending a new user command after this reconnection.
+
+## Retained Designer state TTL correction — 2026-11-25
+
+The first live search succeeded, but selecting a result failed while creating
+the Designer thread binding. `designer-intake` is opened with
+`retention: "retained"`; OpenClaw rejects per-write `ttlMs` for retained
+namespaces. Removed TTL options from initial binding writes and conditional
+updates. The WBS6.5 contract now describes the state as retained and explicitly
+prohibits TTL options. Focused fixtures check initial issue selection and search
+result selection write retained state without TTL options. Live button acceptance
+remains pending deployment and retest.
+
+The no-TTL correction was deployed with the base, setup and Slack overlays.
+Gateway became healthy and Slack Socket Mode reconnected at 2026-11-25
+11:54:19 Asia/Taipei. The prior failed button action may have posted an
+unbound channel thread root before the binding write failed; start a fresh
+thread from the search result after this deployment.
+
+## Designer Agent API idempotency correction — 2026-11-25
+
+The latest Gateway log showed the Designer `agent` request rejected during
+parameter validation: `idempotencyKey` is required. The startup handler then
+marked the binding `needs-inspection`; the model turn was not dispatched.
+`runDesignerTurn` now sends a distinct key scoped to the retained request and
+operation: initial start, proposal continuation, issue-change review, or Slack
+message timestamp. The focused Designer fixture rejects calls without a
+correctly scoped key. Build, fixture and lint pass. Deployment/live acceptance
+was pending when this note was written.
+
+The idempotency-key correction was deployed with all local Compose overlays.
+Gateway health is healthy and Slack Socket Mode reconnected at 2026-11-25
+12:09:39 Asia/Taipei. The retained binding for
+`C0CCRN11318:1795579465.248659` is still `needs-inspection`; its Gateway
+request failed schema validation before dispatch because the key was absent.
+Start a fresh thread from the search result after this deployment.
+
+The original #10 thread was recovered through the operator-admin retry method
+after the Gateway log confirmed pre-dispatch schema rejection and the issue body
+was re-read unchanged. Retained state recorded the inspection note and returned
+to `active`; the original Designer session then completed successfully in that
+same thread. Its first question asks which end-to-end intake behaviors and pass
+criteria the issue should require. No replacement Slack thread was created.

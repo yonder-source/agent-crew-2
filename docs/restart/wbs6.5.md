@@ -54,7 +54,9 @@ channel and command identity from authenticated host context, then bind the
 configured repository and selected issue to a newly created Slack thread. Later
 thread messages and button actions resolve that retained binding; Designer
 input cannot choose or change the repository, issue or Slack identity. Keep
-these short-lived thread bindings separate from coding jobs and worktrees.
+ these retained thread bindings separate from coding jobs and worktrees. Retained
+ plugin state has no TTL; keep its writes free of TTL options and rely on the
+ explicit request lifecycle and operator controls for cleanup.
 
 Accept commands only from an authorized Slack user in the configured Designer
 channel. Resolve the repository from active Controller configuration; do not
@@ -64,7 +66,13 @@ the Controller before starting the Designer turn. Every explicit issue command
 starts a new independent grilling request, even when that issue has another
 grilling thread. Post a root acknowledgement in the channel and continue the
 conversation in its thread. Retain trusted context binding later messages to
-the request.
+the request. Every native `agent` request must include a unique idempotency key
+scoped to the request and turn, as required by the pinned Gateway API.
+An operator may retry a `needs-inspection` startup in its original thread only
+after recording an inspection note, confirming the binding has no proposal and
+the issue body is unchanged, and rechecking Slack and Designer readiness. Keep
+the retry behind the operator-admin `agent-crew.designer.retry-start` method;
+any failed retry returns the binding to `needs-inspection`.
 
 For `/grill search <query>`, search only the configured repository using
 GitHub issue search syntax, including ordinary keywords and supported

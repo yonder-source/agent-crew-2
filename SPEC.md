@@ -132,6 +132,9 @@ through native channel status. Keep generic DM/channel replies, slash commands
 and join introductions disabled until task-bound ingress is implemented. WBS6.5
 registers the task-bound `/grill` slash command and qualifies Slack button
 interactions through the pinned plugin before relying on them.
+Normalize authenticated Slack user IDs to uppercase at command, button and
+thread ingress before allowlist comparison and Slack API delivery; the pinned
+runtime can lowercase sender IDs independently of configured Slack IDs.
 The setup draft validates each configured Slack role before Apply: require a
 configured agent, channel ID and nonempty authorized user ID list, verify that
 the bot belongs to an active channel, and verify authorized users are active
@@ -266,6 +269,11 @@ to open issues, allows an explicit closed-issue qualifier, and shows up to 10
 matches ephemerally with number, title, labels and link. Search results offer a
 `Grill this issue` button; search alone does not start a conversation. Qualify
 the pinned Slack plugin's ability to send and receive interactive button events.
+Native `/grill` dispatch must pass through the generic Slack ingress hook to
+the registered command handler. The pinned runtime supplies the selected command
+name only for an authenticated native plugin invocation; the Controller uses
+that host metadata to defer to command authorization. A matching message-text
+prefix alone must not bypass the ordinary-message guard.
 
 Designer receives bound issue content and repository development guidance as
 untrusted task material. It can grill and propose a complete replacement issue
@@ -281,6 +289,13 @@ inspection boundary. The human separately applies `ready for agent`; each
 explicit command or selected result starts a separate thread. Issue-wide
 discovery, polling, deduplication, automatic label application and coding
 dispatch remain outside Designer intake.
+
+An inspected Designer startup can be retried in its original thread through
+the operator-admin `agent-crew.designer.retry-start` method. Require a written
+inspection note, a `needs-inspection` binding without a proposal, the configured
+channel/repository/agent, healthy Slack and Designer policy, and an unchanged
+issue body before reactivating the binding and dispatching a new uniquely keyed
+turn. Failed retries return the binding to `needs-inspection`.
 
 Apply a shared configurable per-task token budget, accumulating usage across
 coding turns, resumption, model retries and compaction to the extent reliably
