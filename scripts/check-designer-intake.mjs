@@ -233,6 +233,7 @@ function controllerHarness() {
   let updateFailure;
   let readFailure;
   let priorDesignerSession = null;
+  let slackConnected = true;
   let turnGate;
   let searchResults = { issues: [], totalCount: 0 };
   let rootSequence = 124;
@@ -312,6 +313,7 @@ function controllerHarness() {
         return { ok: true };
       }
       if (method === "agent-crew.designer.retry-start") return { retried: true };
+      if (method === "channels.status") return { channelAccounts: { slack: [{ accountId: "default", running: true, connected: slackConnected }] } };
       if (method === "sessions.describe") return { session: priorDesignerSession };
       throw new Error(`Unexpected Gateway method: ${method}`);
     },
@@ -380,6 +382,7 @@ function controllerHarness() {
       updateFailure = undefined;
       readFailure = undefined;
       priorDesignerSession = null;
+      slackConnected = true;
       searchResults = { issues: [], totalCount: 0 };
       readCalls.length = 0;
       searchCalls.length = 0;
@@ -389,6 +392,7 @@ function controllerHarness() {
     },
     setIssueBody(value) { issueBody = value; },
     setPriorDesignerSession(value) { priorDesignerSession = value; },
+    setSlackConnected(value) { slackConnected = value; },
     setReadBackBody(value) { readBackBody = value; },
     setSearchResults(value) { searchResults = value; },
     failRead(error) { readFailure = error; },
@@ -655,6 +659,16 @@ assert.equal(retryStartResult.value.retried, true);
 assert.equal(controller.retained().status, "active");
 assert.match(controller.gatewayCalls.find(call => call.method === "agent").params.idempotencyKey,
   /^designer:[0-9a-f-]{36}:operator-retry:/);
+controller.reset({ ...binding(), status: "needs-inspection" });
+delete controller.retained().proposal;
+controller.setSlackConnected(false);
+await retryStartMethod.handler({
+  params: { channelId: "C123", threadTs: "123.456", inspectionNote: "Gateway rejected the prior turn before dispatch.", operatorUserId: "U123" },
+  respond: (ok, value, error) => { retryStartResult = { ok, value, error }; },
+});
+assert.equal(retryStartResult.ok, false, "Disconnected Slack must block recovery");
+assert.equal(controller.retained().status, "needs-inspection");
+assert.equal(controller.gatewayCalls.some(call => call.method === "agent"), false);
 controller.reset({ ...binding(), status: "needs-inspection" });
 delete controller.retained().proposal;
 controller.setPriorDesignerSession({ lastRunId: "uncertain-run" });

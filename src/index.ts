@@ -2420,7 +2420,7 @@ export default definePluginEntry({
         if (claimedDesignerThreads.has(key)) throw new Error("Designer thread is busy; retry after its current operation settles.");
         claimedDesignerThreads.add(key);
         claimedKey = key;
-        if (!await validateDesignerSlack() || !await validateDesignerAgent()) {
+        if (!await validateDesignerSlack() || !await validateDesignerAgent() || !await validateSlackTransport()) {
           throw new Error("Designer readiness checks failed; startup was not retried.");
         }
         const sessionKey = designerSessionKey(binding.agentId, binding.channelId, binding.threadTs);
