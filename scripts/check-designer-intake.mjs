@@ -193,6 +193,12 @@ assert.equal(proposalBlocks.filter((block) => block.type === "section").slice(1)
   .map((block) => block.text.text).join(""), "A complete body\nSecond line");
 const actions = proposalBlocks.find((block) => block.type === "actions").elements;
 assert.deepEqual(actions.map(({ value }) => value), [`confirm:${proposalId}`, `continue:${proposalId}`]);
+assert.equal(new Set(actions.map(({ action_id }) => action_id)).size, actions.length,
+  "Every button in a Block Kit actions block needs a unique action_id");
+assert.deepEqual(actions.map(({ action_id }) => action_id), ["agent-crew-confirm", "agent-crew-continue"]);
+const slackManifest = JSON.parse(readFileSync("infra/local-dev/openclaw/slack-app-manifest.example.json", "utf8"));
+assert.deepEqual(slackManifest.settings.event_subscriptions.bot_events, ["message.channels", "message.groups"],
+  "The App manifest must subscribe to channel and private-channel messages for Designer thread replies");
 await assert.rejects(postDesignerThreadRoot("C123", "Issue selected", async () => "invalid", request), /credential/);
 
 const source = readFileSync("dist/index.js", "utf8")

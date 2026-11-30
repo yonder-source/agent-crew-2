@@ -42,7 +42,8 @@ The repository ships
 with the `/grill` slash-command registration. Slack App manifest updates are
 performed by an authorized Slack App administrator. The manifest must retain
 the existing bot OAuth scopes and Socket Mode app-level token; updating a
-different app or team is unsafe.
+different app or team is unsafe. Subscribe to `message.channels` and
+`message.groups` so authorized ordinary thread replies reach the Controller.
 
 Keep the configured Designer agent's tool policy read-only with no general
 tools; the Controller supplies the bound issue and repository guidance as
