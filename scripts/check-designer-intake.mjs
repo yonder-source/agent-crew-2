@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { performance } from "node:perf_hooks";
 import { createContext, runInContext } from "node:vm";
 import { designerIssuePrompt, isCurrentDesignerProposal, isDesignerButtonAuthorized,
-  parseDesignerButton, parseDesignerCommand, parseDesignerProposal, parseSlackCommandChannel,
+normalizeDesignerIssueSearch, parseDesignerButton, parseDesignerCommand, parseDesignerProposal, parseSlackCommandChannel,
   parseSlackThreadRoute } from "../dist/designer-intake.js";
 import { GitHubIssueError, OctokitGitHubIssueProvider } from "../dist/github-issues.js";
 import { connectionConfig } from "../dist/setup-config.js";
@@ -137,6 +137,16 @@ assert.throws(() => parseDesignerCommand("resume retry"), /\/grill/);
 assert.deepEqual(parseDesignerCommand("search label:triage is:closed bug"), {
   kind: "search", query: "label:triage is:closed bug",
 });
+assert.equal(normalizeDesignerIssueSearch("還沒標記為 ready for agent 的 issue"),
+  '-label:"ready for agent"');
+assert.equal(normalizeDesignerIssueSearch("還沒標記為 ready for agent 的 bug issue"),
+  '-label:"ready for agent" bug');
+assert.equal(normalizeDesignerIssueSearch("not labeled ready for agent"),
+  '-label:"ready for agent"');
+assert.equal(normalizeDesignerIssueSearch("label:triage is:closed bug"),
+  'label:triage is:closed bug');
+assert.equal(normalizeDesignerIssueSearch("已標記 ready for agent 的 bug"),
+  'label:"ready for agent" bug');
 for (const value of ["", "0", "-1", "search", "search \n issue", "1\u0000"]) {
   assert.throws(() => parseDesignerCommand(value), /\/grill/);
 }
@@ -380,7 +390,8 @@ function controllerHarness() {
   const context = createContext({
     assert, Error, createHash, randomUUID, performance, parseConfig, normalizeSlackUserId, parseSlackTaskReply,
     designerIssuePrompt, isCurrentDesignerProposal, isDesignerButtonAuthorized,
-    parseDesignerButton, parseDesignerCommand, parseDesignerProposal, parseSlackCommandChannel, parseSlackThreadRoute,
+    normalizeDesignerIssueSearch, parseDesignerButton, parseDesignerCommand, parseDesignerProposal,
+    parseSlackCommandChannel, parseSlackThreadRoute,
     getDesignerThreadPermalink: async (_channel, thread) => {
       if (permalinkFailure) throw permalinkFailure;
       return `https://example.slack.com/archives/C123/p${thread.replace(".", "")}`;

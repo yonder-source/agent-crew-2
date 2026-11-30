@@ -29,7 +29,8 @@ import { isSlackTaskThread, postTaskSlackMessage, type SlackTaskDelivery, type S
 import { slackCredentialStatus } from "./slack-credentials.js";
 import {
   designerIssuePrompt, isCurrentDesignerProposal, isDesignerButtonAuthorized,
-  parseDesignerButton, parseDesignerCommand, parseDesignerProposal, parseSlackCommandChannel, parseSlackThreadRoute,
+  normalizeDesignerIssueSearch, parseDesignerButton, parseDesignerCommand, parseDesignerProposal,
+  parseSlackCommandChannel, parseSlackThreadRoute,
 } from "./designer-intake.js";
 import {
   postDesignerProposal, postDesignerSearchResults, postDesignerThreadReply, postDesignerThreadRoot,
@@ -1625,7 +1626,10 @@ export default definePluginEntry({
             return designerCommandReply(`Started a new grilling thread for ${issue.repository}#${String(issue.number)}.`);
           }
           if (command.kind !== "search") return designerCommandReply("Unsupported Designer command.");
-          const results = await issueProvider.searchIssues(config.github.repository, command.query);
+          const results = await issueProvider.searchIssues(
+            config.github.repository,
+            normalizeDesignerIssueSearch(command.query),
+          );
           if (results.totalCount === 0) return designerCommandReply("No matching issues were found in the configured repository.");
           if (results.totalCount > 10 || results.issues.length > 10) {
             return designerCommandReply("More than 10 issues match. Narrow the search query and try again.");

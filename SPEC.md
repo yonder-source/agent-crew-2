@@ -269,7 +269,9 @@ each thread to the configured repository and selected issue, separately from
 coding jobs and worktrees. `/grill search <query>` searches only the configured
 repository using GitHub issue search syntax, excludes pull requests, defaults
 to open issues, allows an explicit closed-issue qualifier, and shows up to 10
-matches ephemerally with number, title, labels and link. Search results offer a
+matches ephemerally with number, title, labels and link. Natural-language ready
+label requests are normalized to GitHub `label:` or `-label:` qualifiers; GitHub
+search syntax remains accepted unchanged. Search results offer a
 `Grill this issue` button; search alone does not start a conversation. Qualify
 the pinned Slack plugin's ability to send and receive interactive button events.
 Native `/grill` dispatch must pass through the generic Slack ingress hook to

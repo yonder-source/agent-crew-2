@@ -42,6 +42,48 @@ export function parseDesignerCommand(value: string): DesignerCommand {
   throw new Error("Use /grill <issue-number> or /grill search <query>; in a bound thread use /grill status, /grill resume <inspection-note> or /grill restart.");
 }
 
+export function normalizeDesignerIssueSearch(value: string): string {
+  const raw = value.trim();
+  if (!raw || raw.length > 512 || hasControlCharacters(raw)) return raw;
+  if (/^-?\s*label\s*:|(?:^|\s)-label\s*:/i.test(raw)) return raw;
+
+  const readyText = /\bready\s+for\s+agent\b/i.test(raw);
+  if (!readyText) return raw;
+
+  const negativePatterns = [
+    /(?:還沒|还没|尚未|還未|还未|未|沒有|没有|不含|排除)\s*(?:標記|标记|標註|标注|标为|標為|設為|设为)?\s*(?:為|为|as)?\s*ready\s+for\s+agent(?:\s*(?:的|label|标签|標籤))?/giu,
+    /(?:not|no|without|excluding|exclude|minus|unlabeled|unlabelled|unmarked)\s*(?:the\s+)?(?:labeled|labelled|marked|set\s+as)?\s*(?:the\s+)?(?:label\s*)?ready\s+for\s+agent(?:\s*label)?/giu,
+    /(?:not\s+ready\s+for\s+agent)/giu,
+  ];
+  const positivePatterns = [
+    /(?:已標記|已标记|已標註|已标注|帶有|带有|標記為|标记为|標為|标为|設為|设为|labeled|labelled|marked|has|have)\s*(?:the\s+)?(?:label\s*)?(?:as\s*)?ready\s+for\s+agent(?:\s*(?:的|label|标签|標籤))?/giu,
+  ];
+
+  const negative = negativePatterns.some((pattern) => raw.search(pattern) >= 0);
+  if (!negative) {
+    if (!positivePatterns.some((pattern) => raw.search(pattern) >= 0) && !/^(?:the\s+)?ready\s+for\s+agent$/i.test(raw) &&
+        !/\b(?:bug|test|fix|feature)\b.*\bready\s+for\s+agent\b/i.test(raw)) {
+      return raw;
+    }
+  }
+
+  let freeText = raw;
+  for (const pattern of negativePatterns) freeText = freeText.replace(pattern, " ");
+  for (const pattern of positivePatterns) freeText = freeText.replace(pattern, " ");
+  freeText = freeText
+    .replace(/^(?:the\s+)?(?:open\s+)?(?:issues?|問題|问题|項目|项目)\s*(?:where|that|which)?\s*(?:are|is)?\s*/i, " ")
+    .replace(/\s+(?:issues?|問題|问题|項目|项目)\s*$/iu, "")
+    .replace(/^(?:的|that\s+are|that\s+is)\s+/iu, "")
+    .replace(/\s+(?:的|label|标签|標籤)\s*$/iu, "")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  const qualifier = negative
+    ? '-label:"ready for agent"'
+    : 'label:"ready for agent"';
+  return freeText ? `${qualifier} ${freeText}` : qualifier;
+}
+
 export function parseDesignerButton(value: unknown): DesignerButtonAction | undefined {
   if (typeof value !== "string") return undefined;
   const issue = /^start:([1-9][0-9]*)$/.exec(value);
