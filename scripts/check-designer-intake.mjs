@@ -415,30 +415,24 @@ assert.match(nativeSlashReply.text, /ephemerally/,
 assert.deepEqual(nativeSlashController.searchCalls, [{ repository: "owner/repo", query: "intake" }]);
 const statusController = controllerHarness();
 statusController.reset({ ...binding(), status: "needs-inspection", inspectionNote: "Prior call was rejected before dispatch." });
-const statusReply = await statusController.command("status", {
-  from: "slack:channel:C123", channelId: "slack", senderId: "u123",
-  messageThreadId: "123.456",
-});
+const threadMessage = (text, userId = "U123") => statusController.hooks.get("before_dispatch")(
+  { channel: "slack", senderId: userId, messageId: "125.001", content: text },
+  { channelId: "slack", accountId: "default", senderId: userId, messageId: "125.001",
+    sessionKey: "agent:designer:slack:channel:C123:thread:123.456" },
+);
+const statusReply = await threadMessage("status", "u123");
 assert.match(statusReply.text, /needs-inspection/);
 assert.match(statusReply.text, /Prior call was rejected before dispatch/);
-assert.equal(statusController.gatewayCalls.some(({ method }) => method === "agent"), false,
-  "Status lookup must not start or retry a Designer turn");
-const resumeReply = await statusController.command(
-  "resume Gateway logs confirm the previous request failed before dispatch and no model turn started.", {
-    from: "slack:channel:C123", channelId: "slack", senderId: "u123", messageThreadId: "123.456",
-  });
+assert.equal(statusController.gatewayCalls.some(({ method }) => method === "agent"), false);
+const resumeReply = await threadMessage("resume Gateway logs confirm the previous request failed before dispatch and no model turn started.");
 assert.match(resumeReply.text, /retried in this thread/);
 assert.equal(statusController.gatewayCalls.at(-1).method, "agent-crew.designer.retry-start");
-const ordinaryResume = await statusController.command(
-  "resume Gateway logs confirm the previous request failed before dispatch and no model turn started.", {
-    from: "slack:channel:C123", channelId: "slack", senderId: "U999", authorized: true, messageThreadId: "123.456",
-  });
-assert.match(ordinaryResume.text, /configured users/);
-const nonThreadStatus = await statusController.command("status", {
-  from: "slack:channel:C123", channelId: "slack", senderId: "u123",
-  messageThreadId: undefined,
-});
-assert.match(nonThreadStatus.text, /bound Designer thread/);
+const ordinaryResume = await threadMessage("resume Gateway logs confirm the previous request failed before dispatch and no model turn started.", "U999");
+assert.equal(ordinaryResume.handled, true);
+assert.equal(statusController.gatewayCalls.filter(({ method }) => method === "agent-crew.designer.retry-start").length, 1);
+assert.match((await threadMessage("resume too short")).text, /at least 20 characters/);
+const slashStatus = await statusController.command("status");
+assert.match(slashStatus.text, /message in the bound Designer thread/);
 // Replay the pinned runtime's actual before_dispatch projection, rather than
 // jumping directly into the registered command handler as the other fixtures do.
 if (process.argv[2]) {

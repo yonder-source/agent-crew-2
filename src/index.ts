@@ -1642,46 +1642,8 @@ export default definePluginEntry({
         }
         try {
           const command = parseDesignerCommand(context.args ?? "");
-          if (command.kind === "status") {
-            const threadTs = typeof context.messageThreadId === "string" || typeof context.messageThreadId === "number"
-              ? String(context.messageThreadId)
-              : undefined;
-            if (!threadTs || !/^\d{1,20}\.\d{1,9}$/.test(threadTs)) {
-              return designerCommandReply("Run /grill status from the bound Designer thread.");
-            }
-            const binding = await readDesignerThread(channelId, threadTs);
-            if (!binding || (binding.startedBy !== userId && !setting.operatorUserIds?.includes(userId))) {
-              return designerCommandReply("No Designer thread binding was found for this request.");
-            }
-            const issueUrl = `https://github.com/${binding.repository}/issues/${String(binding.issueNumber)}`;
-            const state = binding.status === "needs-inspection"
-              ? "Needs operator inspection. Do not resend or restart blindly. A configured operator may use /grill resume; the Controller only retries when the original Designer session is confirmed absent."
-              : binding.status === "writing"
-                ? "Writing the approved issue body; verify GitHub before retrying if the result is unclear."
-                : binding.status === "confirmed"
-                  ? "Issue body update was confirmed. Apply the ready-for-agent label separately if appropriate."
-                  : binding.proposal
-                    ? "Active; a proposal is awaiting your decision in this thread."
-                    : "Active; continue the requirements discussion in this thread.";
-            const inspection = binding.status === "needs-inspection" && binding.inspectionNote
-              ? ` Inspection note: ${binding.inspectionNote}`
-              : "";
-            return designerCommandReply(`Designer status: ${binding.status}. <${issueUrl}|${binding.repository}#${String(binding.issueNumber)}>. ${state}${inspection}`);
-          }
-          if (command.kind === "resume") {
-            if (!setting.operatorUserIds?.includes(userId)) {
-              return designerCommandReply("Only configured Designer operators can retry an inspected thread.");
-            }
-            const threadTs = typeof context.messageThreadId === "string" || typeof context.messageThreadId === "number"
-              ? String(context.messageThreadId)
-              : undefined;
-            if (!threadTs || !/^\d{1,20}\.\d{1,9}$/.test(threadTs)) {
-              return designerCommandReply("Run /grill resume with an inspection note in the bound thread.");
-            }
-            await call("agent-crew.designer.retry-start", {
-              channelId, threadTs, inspectionNote: command.inspectionNote, operatorUserId: userId,
-            });
-            return designerCommandReply("Inspected Designer startup was retried in this thread.");
+          if (command.kind === "status" || command.kind === "resume") {
+            return designerCommandReply("Send status or resume <inspection-note> as a message in the bound Designer thread.");
           }
           if (!await validateDesignerSlack()) {
             return designerCommandReply("Designer Slack readiness checks failed; no issue was read or conversation started.");
@@ -2482,14 +2444,55 @@ export default definePluginEntry({
                 !designerSetting.userIds.includes(normalizeSlackUserId(context.senderId) ?? "")) {
               return { handled: true };
             }
+            const reply = parseSlackTaskReply(event, context);
+            if (!reply || reply.channelId !== binding.channelId || reply.threadTs !== binding.threadTs ||
+                event.content.startsWith("Slack interaction: ")) return { handled: true };
+            if (binding.repository !== config.github?.repository || binding.agentId !== designerSetting.agentId ||
+                binding.accountId !== (context.accountId ?? "default")) {
+              return { handled: true, text: "This Designer thread requires operator inspection." };
+            }
+            const text = reply.text.trim();
+            if (/^status$/i.test(text)) {
+              if (binding.startedBy !== reply.userId && !designerSetting.operatorUserIds?.includes(reply.userId)) {
+                return { handled: true, text: "No Designer thread binding was found for this request." };
+              }
+              const issueUrl = `https://github.com/${binding.repository}/issues/${String(binding.issueNumber)}`;
+              const state = binding.status === "needs-inspection"
+                ? "Needs operator inspection. Do not resend or restart blindly. A configured operator may send resume with an inspection note; the original Designer session must be absent."
+                : binding.status === "writing" ? "Writing the approved issue body; verify GitHub if the result is unclear."
+                  : binding.status === "confirmed" ? "Issue body update was confirmed. Apply the ready-for-agent label separately if appropriate."
+                    : binding.proposal ? "Active; a proposal is awaiting your decision in this thread."
+                      : "Active; continue the requirements discussion in this thread.";
+              const inspection = binding.status === "needs-inspection" && binding.inspectionNote
+                ? ` Inspection note: ${binding.inspectionNote}` : "";
+              return { handled: true, text: `Designer status: ${binding.status}. <${issueUrl}|${binding.repository}#${String(binding.issueNumber)}>. ${state}${inspection}` };
+            }
+            if (/^resume(?:\s|$)/i.test(text)) {
+              if (!designerSetting.operatorUserIds?.includes(reply.userId)) {
+                return { handled: true, text: "Only configured Designer operators can retry an inspected thread." };
+              }
+              let command;
+              try { command = parseDesignerCommand(text); } catch {
+                return { handled: true, text: "Send resume followed by an inspection note of at least 20 characters." };
+              }
+              if (command.kind !== "resume") return { handled: true };
+              claimedDesignerThreads.delete(threadKey);
+              releaseDesignerClaim = false;
+              try {
+                await call("agent-crew.designer.retry-start", {
+                  channelId: binding.channelId, threadTs: binding.threadTs,
+                  inspectionNote: command.inspectionNote, operatorUserId: reply.userId,
+                });
+                return { handled: true, text: "Inspected Designer startup was retried in this thread." };
+              } catch {
+                return { handled: true, text: "Designer recovery failed; inspect this thread before retrying." };
+              }
+            }
             if (binding.status !== "active" || binding.repository !== config.github?.repository ||
                 binding.agentId !== designerSetting.agentId || binding.channelId !== designerSetting.channelId ||
                 binding.accountId !== (context.accountId ?? "default")) {
               return { handled: true, text: "This Designer thread requires operator inspection." };
             }
-            const reply = parseSlackTaskReply(event, context);
-            if (!reply || reply.channelId !== binding.channelId || reply.threadTs !== binding.threadTs ||
-                event.content.startsWith("Slack interaction: ")) return { handled: true };
             if (!await validateDesignerSlack()) {
               return { handled: true, text: "Designer Slack readiness checks failed; the reply was not sent to the Designer." };
             }

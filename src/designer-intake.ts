@@ -37,7 +37,7 @@ export function parseDesignerCommand(value: string): DesignerCommand {
   const search = /^search(?:\s+([\s\S]+))?$/i.exec(input);
   const query = search?.[1]?.trim();
   if (search && query && query.length <= 512) return { kind: "search", query };
-  throw new Error("Use /grill <issue-number>, /grill search <query>, /grill status, or /grill resume <inspection-note> in a bound thread.");
+  throw new Error("Use /grill <issue-number> or /grill search <query>; send status or resume <inspection-note> in a bound thread.");
 }
 
 export function parseDesignerButton(value: unknown): DesignerButtonAction | undefined {
