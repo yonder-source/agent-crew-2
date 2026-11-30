@@ -30,7 +30,7 @@ import { slackCredentialStatus } from "./slack-credentials.js";
 import {
   designerIssuePrompt, isCurrentDesignerProposal, isDesignerButtonAuthorized,
   normalizeDesignerIssueSearch, parseDesignerButton, parseDesignerCommand, parseDesignerProposal,
-  parseSlackCommandChannel, parseSlackThreadRoute,
+  parseNaturalDesignerIssueSearch, parseSlackCommandChannel, parseSlackThreadRoute,
 } from "./designer-intake.js";
 import {
   postDesignerProposal, postDesignerSearchResults, postDesignerThreadReply, postDesignerThreadRoot,
@@ -1592,6 +1592,32 @@ export default definePluginEntry({
     api.registerTool(statusTool);
 
     const designerCommandReply = (text: string) => ({ text, suppressReply: true });
+    const sendDesignerIssueSearch = async (channelId: string, userId: string, query: string): Promise<string> => {
+      if (!await validateDesignerSlack()) return "Designer Slack readiness checks failed; no issue was read.";
+      if (!await validateDesignerAgent()) return "Designer agent must have all tools denied before issue search can run.";
+      const results = await issueProvider.searchIssues(
+        config.github!.repository,
+        normalizeDesignerIssueSearch(query),
+      );
+      if (results.totalCount === 0) return "No matching issues were found in the configured repository.";
+      if (results.totalCount > 10 || results.issues.length > 10) {
+        return "More than 10 issues match. Narrow the search query and try again.";
+      }
+      const escapeSlack = (value: string) => value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+      const blocks: DesignerSlackBlock[] = results.issues.flatMap((issue) => {
+        const title = escapeSlack(issue.title);
+        const labels = issue.labels.slice(0, 8).map(escapeSlack);
+        const labelText = labels.length > 0 ? `\nLabels: ${labels.join(", ")}` : "";
+        return [
+          { type: "section", text: { type: "mrkdwn", text: `*<https://github.com/${issue.repository}/issues/${String(issue.number)}|#${String(issue.number)} ${title}>*${labelText}` } },
+          { type: "actions", elements: [{ type: "button", action_id: "agent-crew", value: `start:${String(issue.number)}`, text: { type: "plain_text", text: "Grill this issue", emoji: true } }] },
+        ];
+      });
+      await postDesignerSearchResults(channelId, userId,
+        `Found ${String(results.totalCount)} issue${results.totalCount === 1 ? "" : "s"}. Choose one to start an independent grilling thread.`,
+        blocks, (path) => readFile(path, "utf8"));
+      return "Issue search results were sent ephemerally.";
+    };
     api.registerCommand({
       name: "grill",
       description: "Start a Designer issue clarification thread",
@@ -1626,28 +1652,8 @@ export default definePluginEntry({
             return designerCommandReply(`Started a new grilling thread for ${issue.repository}#${String(issue.number)}.`);
           }
           if (command.kind !== "search") return designerCommandReply("Unsupported Designer command.");
-          const results = await issueProvider.searchIssues(
-            config.github.repository,
-            normalizeDesignerIssueSearch(command.query),
-          );
-          if (results.totalCount === 0) return designerCommandReply("No matching issues were found in the configured repository.");
-          if (results.totalCount > 10 || results.issues.length > 10) {
-            return designerCommandReply("More than 10 issues match. Narrow the search query and try again.");
-          }
-          const escapeSlack = (value: string) => value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
-          const blocks: DesignerSlackBlock[] = results.issues.flatMap((issue) => {
-            const title = escapeSlack(issue.title);
-            const labels = issue.labels.slice(0, 8).map(escapeSlack);
-            const labelText = labels.length > 0 ? `\nLabels: ${labels.join(", ")}` : "";
-            return [
-              { type: "section", text: { type: "mrkdwn", text: `*<https://github.com/${issue.repository}/issues/${String(issue.number)}|#${String(issue.number)} ${title}>*${labelText}` } },
-              { type: "actions", elements: [{ type: "button", action_id: "agent-crew", value: `start:${String(issue.number)}`, text: { type: "plain_text", text: "Grill this issue", emoji: true } }] },
-            ];
-          });
-          await postDesignerSearchResults(channelId, userId,
-            `Found ${String(results.totalCount)} issue${results.totalCount === 1 ? "" : "s"}. Choose one to start an independent grilling thread.`,
-            blocks, (path) => readFile(path, "utf8"));
-          return designerCommandReply("Issue search results were sent ephemerally.");
+          const reply = await sendDesignerIssueSearch(channelId, userId, command.query);
+          return designerCommandReply(reply);
         } catch (error) {
           return designerCommandReply(error instanceof Error ? error.message : "Designer intake could not start; inspect before retrying.");
         }
@@ -2635,6 +2641,20 @@ export default definePluginEntry({
 
       if (route && designerSetting && route.channelId === designerSetting.channelId &&
           route.channelId !== codingSetting?.channelId) {
+        const text = typeof event?.content === "string" ? event.content.trim() : "";
+        const userId = normalizeSlackUserId(context.senderId);
+        const naturalQuery = parseNaturalDesignerIssueSearch(text);
+        if (route.threadTs === undefined && naturalQuery &&
+            context.channelId === "slack" && typeof userId === "string" &&
+            designerSetting.userIds.includes(userId)) {
+          try {
+            const reply = await sendDesignerIssueSearch(route.channelId, userId, naturalQuery);
+            return { handled: true, ...(reply === "Issue search results were sent ephemerally." ? {} : { text: reply }) };
+          } catch (error) {
+            api.logger.error(error instanceof Error ? error.message : "Natural-language Designer issue search failed.");
+            return { handled: true, text: "Designer issue search could not start; inspect before retrying." };
+          }
+        }
         return { handled: true, text: "Start issue clarification with /grill <issue-number> or /grill search <query>." };
       }
       if (!codingSetting || !route || route.channelId !== codingSetting.channelId ||

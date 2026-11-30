@@ -6,7 +6,8 @@ import { readFileSync } from "node:fs";
 import { performance } from "node:perf_hooks";
 import { createContext, runInContext } from "node:vm";
 import { designerIssuePrompt, isCurrentDesignerProposal, isDesignerButtonAuthorized,
-normalizeDesignerIssueSearch, parseDesignerButton, parseDesignerCommand, parseDesignerProposal, parseSlackCommandChannel,
+normalizeDesignerIssueSearch, parseNaturalDesignerIssueSearch, parseDesignerButton, parseDesignerCommand,
+parseDesignerProposal, parseSlackCommandChannel,
   parseSlackThreadRoute } from "../dist/designer-intake.js";
 import { GitHubIssueError, OctokitGitHubIssueProvider } from "../dist/github-issues.js";
 import { connectionConfig } from "../dist/setup-config.js";
@@ -147,6 +148,11 @@ assert.equal(normalizeDesignerIssueSearch("label:triage is:closed bug"),
   'label:triage is:closed bug');
 assert.equal(normalizeDesignerIssueSearch("已標記 ready for agent 的 bug"),
   'label:"ready for agent" bug');
+assert.equal(parseNaturalDesignerIssueSearch("可以給我非 ready for agent 的 issue 清單嗎"),
+  '-label:"ready for agent"');
+assert.equal(parseNaturalDesignerIssueSearch("請給我沒有標記 ready for agent 的 issue"),
+  '-label:"ready for agent"');
+assert.equal(parseNaturalDesignerIssueSearch("hello"), undefined);
 for (const value of ["", "0", "-1", "search", "search \n issue", "1\u0000"]) {
   assert.throws(() => parseDesignerCommand(value), /\/grill/);
 }
@@ -390,7 +396,8 @@ function controllerHarness() {
   const context = createContext({
     assert, Error, createHash, randomUUID, performance, parseConfig, normalizeSlackUserId, parseSlackTaskReply,
     designerIssuePrompt, isCurrentDesignerProposal, isDesignerButtonAuthorized,
-    normalizeDesignerIssueSearch, parseDesignerButton, parseDesignerCommand, parseDesignerProposal,
+    normalizeDesignerIssueSearch, parseNaturalDesignerIssueSearch, parseDesignerButton, parseDesignerCommand,
+    parseDesignerProposal,
     parseSlackCommandChannel, parseSlackThreadRoute,
     getDesignerThreadPermalink: async (_channel, thread) => {
       if (permalinkFailure) throw permalinkFailure;
@@ -564,6 +571,18 @@ const nativeSlashReply = await nativeSlashController.command("search intake", {
 assert.match(nativeSlashReply.text, /ephemerally/,
   "Slack native slash session retains its authenticated originating channel");
 assert.deepEqual(nativeSlashController.searchCalls, [{ repository: "owner/repo", query: "intake" }]);
+nativeSlashController.reset();
+nativeSlashController.setSearchResults({ issues: [{ number: 11, title: "Issue 11", body: "Body", repository: "owner/repo", labels: [] }], totalCount: 1 });
+const naturalReply = await nativeSlashController.hooks.get("before_dispatch")(
+  { channel: "slack", senderId: "u123", messageId: "126.001", content: "可以給我非 ready for agent 的 issue 清單嗎" },
+  { channelId: "slack", accountId: "default", senderId: "u123", messageId: "126.001",
+    sessionKey: "agent:main:slack:channel:c123" },
+);
+assert.equal(naturalReply.handled, true);
+assert.equal(naturalReply.text, undefined);
+assert.deepEqual(nativeSlashController.searchCalls,
+  [{ repository: "owner/repo", query: '-label:"ready for agent"' }],
+);
 const statusController = controllerHarness();
 statusController.reset({ ...binding(), status: "needs-inspection", inspectionNote: "Prior call was rejected before dispatch." });
 const threadMessage = (text, userId = "U123") => statusController.hooks.get("before_dispatch")(

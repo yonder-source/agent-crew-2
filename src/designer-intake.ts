@@ -84,6 +84,19 @@ export function normalizeDesignerIssueSearch(value: string): string {
   return freeText ? `${qualifier} ${freeText}` : qualifier;
 }
 
+export function parseNaturalDesignerIssueSearch(value: string): string | undefined {
+  const raw = value.trim();
+  if (!raw || raw.length > 512 || hasControlCharacters(raw)) return undefined;
+  if (!/(?:清單|列表|issue|issues|list|列出|給我|给我|可以)/iu.test(raw)) return undefined;
+
+  const readyNegative = /(?:非|沒有|没有|還沒|还没|尚未|還未|还未|未標記|未标记|未標註|未标注|不包含|不含|排除|no|not|without|excluding|exclude|unlabeled|unlabelled|unmarked)\s*(?:標記|标记|標註|标注|标为|標為|設為|设为|label(?:ed|led)?|labeled|marked|the\s+)?(?:為|为|the\s+)?\s*ready\s+for\s+agent/iu;
+  if (readyNegative.test(raw)) return '-label:"ready for agent"';
+
+  const readyPositive = /(?:已|已經|已经|帶有|带有|標記|标记|標註|标注|標為|标为|設為|设为|labeled|labelled|marked|has|have)\s*(?:為|为|the\s+)?(?:label(?:ed|led)?\s*)?(?:as\s*)?ready\s+for\s+agent/iu;
+  if (readyPositive.test(raw)) return 'label:"ready for agent"';
+  return undefined;
+}
+
 export function parseDesignerButton(value: unknown): DesignerButtonAction | undefined {
   if (typeof value !== "string") return undefined;
   const issue = /^start:([1-9][0-9]*)$/.exec(value);
