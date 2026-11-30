@@ -26,6 +26,27 @@ async function slackWrite(method: "chat.postMessage" | "chat.postEphemeral", pay
   return result;
 }
 
+export async function getDesignerThreadPermalink(channelId: string, threadTs: string,
+  readSecret: (path: string) => Promise<string>, request: typeof fetch = fetch): Promise<string> {
+  if (!/^[CG][A-Z0-9]+$/.test(channelId) || !timestamp(threadTs)) {
+    throw new Error("Invalid Designer thread link target.");
+  }
+  const token = (await readSecret(SLACK_SECRET_PATHS.botToken)).trim();
+  if (!token.startsWith("xoxb-")) throw new Error("Slack bot credential is unavailable.");
+  const query = new URLSearchParams({ channel: channelId, message_ts: threadTs });
+  const response = await request(`https://slack.com/api/chat.getPermalink?${query.toString()}`, {
+    method: "GET",
+    headers: { Authorization: `Bearer ${token}` },
+    redirect: "error",
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (!response.ok) throw new Error("Slack thread link lookup failed.");
+  const result: unknown = await response.json();
+  if (!record(result) || result.ok !== true || typeof result.permalink !== "string" ||
+      !result.permalink.startsWith("https://")) throw new Error("Slack thread link was not acknowledged.");
+  return result.permalink;
+}
+
 export async function postDesignerThreadRoot(channelId: string, text: string,
   readSecret: (path: string) => Promise<string>, request: typeof fetch = fetch): Promise<string> {
   if (!/^[CG][A-Z0-9]+$/.test(channelId) || !text.trim() || text.length > 8_000) {

@@ -314,6 +314,38 @@ the original Designer session to be absent before retrying; an existing or
 unreadable session remains in `needs-inspection` for local operator inspection.
 This Slack path requires no external Gateway access.
 
+In an active bound thread, an authorized starter or configured Designer operator
+can send `/grill restart` to abandon the current discussion and start a fresh
+thread for the same configured repository and issue. Re-read the current issue
+before starting; use its latest title and body as the new context and disclose
+content changes in the new thread. A closed but readable issue may be restarted,
+consistent with explicit issue selection. If the issue is unreadable or missing,
+abort without changing the existing thread. Restart is allowed only from `active`
+and when no turn or writeback is in flight; reject `needs-inspection` and
+`confirmed` threads. An existing proposal is invalidated without writing it back.
+
+Create the replacement thread and retained binding before marking the old binding
+`superseded`. The new thread is owned by the user who invoked restart. If the
+replacement thread cannot be established, leave the old thread active. Once the
+old thread is superseded, retain its history but reject Designer turns and issue
+writeback from it; stale proposal buttons cannot write. Invalidate the old
+proposal. Persist the replacement thread reference and post a link in the old
+thread. Subsequent messages and `/grill status` or `/grill restart` commands in
+the superseded thread return that link without starting another discussion. If
+the replacement binding is `needs-inspection` because dispatch is uncertain,
+the link response must say that operator inspection is required and must not
+imply that grilling started successfully. Restart itself is explicit consent;
+no second confirmation is required.
+
+Wait for and validate the Designer run's terminal result before releasing the
+thread's execution claim; an accepted RPC response is not completion. Failed or
+unavailable terminal results require inspection on startup, reply, continuation,
+recovery and restart. Persist the accepted Slack reply timestamp before dispatch
+and ignore duplicate or older reply events before changing proposals.
+Persist the replacement thread reference before retrieving its permalink. A
+temporary permalink failure must not recreate the replacement; subsequent status
+or restart messages retry link lookup for the retained replacement.
+
 Apply a shared configurable per-task token budget, accumulating usage across
 coding turns, resumption, model retries and compaction to the extent reliably
 reported by the pinned runtime and provider. Expose the budget and task usage.

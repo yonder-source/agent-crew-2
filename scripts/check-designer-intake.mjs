@@ -10,7 +10,7 @@ import { designerIssuePrompt, designerSessionKey, isCurrentDesignerProposal, isD
 import { GitHubIssueError, OctokitGitHubIssueProvider } from "../dist/github-issues.js";
 import { connectionConfig } from "../dist/setup-config.js";
 import { postDesignerProposal, postDesignerSearchResults, postDesignerThreadReply,
-  postDesignerThreadRoot } from "../dist/slack-designer-intake.js";
+  postDesignerThreadRoot, getDesignerThreadPermalink } from "../dist/slack-designer-intake.js";
 import { parseConfig } from "../src/config.mjs";
 
 const issue = (number, overrides = {}) => ({
@@ -30,6 +30,7 @@ const jsonResponse = (value) => new Response(JSON.stringify(value), {
 assert.deepEqual(parseDesignerCommand(" 42 "), { kind: "issue", issueNumber: 42 });
 assert.deepEqual(parseDesignerCommand("status"), { kind: "status" });
 assert.deepEqual(parseDesignerCommand("/grill status"), { kind: "status" });
+assert.deepEqual(parseDesignerCommand("/grill restart"), { kind: "restart" });
 assert.deepEqual(parseDesignerCommand("resume Gateway logs confirm the prior request failed before dispatch."), {
   kind: "resume", inspectionNote: "Gateway logs confirm the prior request failed before dispatch.",
 });
@@ -200,6 +201,14 @@ assert.deepEqual(actions.map(({ value }) => value), [`confirm:${proposalId}`, `c
 assert.equal(new Set(actions.map(({ action_id }) => action_id)).size, actions.length,
   "Every button in a Block Kit actions block needs a unique action_id");
 assert.deepEqual(actions.map(({ action_id }) => action_id), ["agent-crew-confirm", "agent-crew-continue"]);
+const permalink = await getDesignerThreadPermalink("C123", "123.456", readSecret, async (url, options) => {
+  assert.match(url, /^https:\/\/slack\.com\/api\/chat\.getPermalink\?/);
+  assert.equal(new URL(url).searchParams.get("channel"), "C123");
+  assert.equal(new URL(url).searchParams.get("message_ts"), "123.456");
+  assert.equal(options.method, "GET");
+  return jsonResponse({ ok: true, permalink: "https://example.slack.com/archives/C123/p123456" });
+});
+assert.equal(permalink, "https://example.slack.com/archives/C123/p123456");
 const slackManifest = JSON.parse(readFileSync("infra/local-dev/openclaw/slack-app-manifest.example.json", "utf8"));
 assert.deepEqual(slackManifest.settings.event_subscriptions.bot_events, ["message.channels", "message.groups"],
   "The App manifest must subscribe to channel and private-channel messages for Designer thread replies");
@@ -245,6 +254,11 @@ function controllerHarness() {
   let priorDesignerSession = null;
   let slackConnected = true;
   let turnGate;
+  let turnFailure;
+  let turnResult = { status: "ok" };
+  let permalinkFailure;
+  let issueTitle = "Issue 7";
+  let issueState = "open";
   let searchResults = { issues: [], totalCount: 0 };
   let rootSequence = 124;
   let commandHandler;
@@ -272,10 +286,18 @@ function controllerHarness() {
     assert, Error, createHash, randomUUID, performance, parseConfig, normalizeSlackUserId, parseSlackTaskReply,
     designerIssuePrompt, designerSessionKey, isCurrentDesignerProposal, isDesignerButtonAuthorized,
     parseDesignerButton, parseDesignerCommand, parseDesignerProposal, parseSlackCommandChannel, parseSlackThreadRoute,
+    getDesignerThreadPermalink: async (_channel, thread) => {
+      if (permalinkFailure) throw permalinkFailure;
+      return `https://example.slack.com/archives/C123/p${thread.replace(".", "")}`;
+    },
     postDesignerProposal: async (_channel, _thread, id, body) => { slackReplies.push({ kind: "proposal", id, body }); },
     postDesignerThreadReply: async (_channel, _thread, text) => { slackReplies.push({ kind: "thread", text }); },
     postDesignerSearchResults: async (_channel, user, text, blocks) => { slackReplies.push({ kind: "ephemeral", user, text, blocks }); },
-    postDesignerThreadRoot: async () => `124.${String(rootSequence++).padStart(6, "0")}`,
+    postDesignerThreadRoot: async (_channel, text) => {
+      const threadTs = `124.${String(rootSequence++).padStart(6, "0")}`;
+      slackReplies.push({ kind: "root", threadTs, text });
+      return threadTs;
+    },
     Type: new Proxy({}, { get: () => () => ({}) }),
     process: { env: { AGENT_CREW_GATEWAY_TOKEN: "fixture-gateway-token" } },
     readFile: async () => "fixture",
@@ -289,8 +311,8 @@ function controllerHarness() {
         readCalls.push({ repository, number });
         if (readFailure) throw readFailure;
         return {
-          repository, number, title: "Issue 7", body: hasUpdated ? readBackBody ?? issueBody : issueBody,
-          state: "open", labels: ["triage"],
+          repository, number, title: issueTitle, body: hasUpdated ? readBackBody ?? issueBody : issueBody,
+          state: issueState, labels: ["triage"],
         };
       }
       async updateIssueBody(repository, number, body) {
@@ -317,10 +339,12 @@ function controllerHarness() {
         config: { agents: { entries: { designer: { tools: { deny: ["*"] } } } } },
       };
       if (method === "agent") {
+        assert.equal(_options.expectFinal, true, "Designer dispatch must await the terminal RPC response");
         assert.equal(typeof params.idempotencyKey, "string", "Designer turns require an idempotency key");
         assert.match(params.idempotencyKey, /^designer:[0-9a-f-]{36}:/);
         if (turnGate) await turnGate;
-        return { ok: true };
+        if (turnFailure) throw turnFailure;
+        return turnResult;
       }
       if (method === "agent-crew.designer.retry-start") return { retried: true };
       if (method === "channels.status") return { channelAccounts: { slack: [{ accountId: "default", running: true, connected: slackConnected }] } };
@@ -333,7 +357,7 @@ function controllerHarness() {
     pluginConfig: {
       environment: "test",
       github: { repository: "owner/repo", pollIntervalMs: 60_000 },
-      slack: { designer: { agentId: "designer", channelId: "C123", userIds: ["U123"], operatorUserIds: ["U123"] } },
+      slack: { designer: { agentId: "designer", channelId: "C123", userIds: ["U123", "U456"], operatorUserIds: ["U123", "U456"] } },
       coding: { agentId: "coding", repositoryPath: "/fixture/repository" },
     },
     runtime: { state: { openKeyedStoreV2: () => stores } },
@@ -356,7 +380,7 @@ function controllerHarness() {
       senderId: options.userId ?? "U123",
       conversationId: "slack:C123",
       accountId: "default",
-      threadId: "123.456",
+      threadId: options.threadId ?? "123.456",
     });
   };
   return {
@@ -393,6 +417,11 @@ function controllerHarness() {
       readFailure = undefined;
       priorDesignerSession = null;
       slackConnected = true;
+      turnFailure = undefined;
+      turnResult = { status: "ok" };
+      permalinkFailure = undefined;
+      issueTitle = "Issue 7";
+      issueState = "open";
       searchResults = { issues: [], totalCount: 0 };
       readCalls.length = 0;
       searchCalls.length = 0;
@@ -401,6 +430,8 @@ function controllerHarness() {
       slackReplies.length = 0;
     },
     setIssueBody(value) { issueBody = value; },
+    setIssueTitle(value) { issueTitle = value; },
+    setIssueState(value) { issueState = value; },
     setPriorDesignerSession(value) { priorDesignerSession = value; },
     setSlackConnected(value) { slackConnected = value; },
     setReadBackBody(value) { readBackBody = value; },
@@ -408,6 +439,10 @@ function controllerHarness() {
     failRead(error) { readFailure = error; },
     failUpdate(error) { updateFailure = error; },
     setTurnGate(value) { turnGate = value; },
+    failTurn(error) { turnFailure = error; },
+    setTurnResult(value) { turnResult = value; },
+    failPermalink(error) { permalinkFailure = error; },
+    bindingFor(threadTs) { return entries.get(`C123:${threadTs}`); },
   };
 }
 
@@ -446,6 +481,216 @@ assert.equal(statusController.gatewayCalls.filter(({ method }) => method === "ag
 assert.match((await threadMessage("/grill resume too short")).text, /resume <inspection-note>/);
 const slashStatus = await statusController.command("status");
 assert.match(slashStatus.text, /message in the bound Designer thread/);
+assert.match(slashStatus.text, /\/grill status/);
+assert.match((await statusController.command("resume A sufficiently detailed inspection note")).text, /\/grill resume/);
+
+const restartController = controllerHarness();
+restartController.reset();
+restartController.setPriorDesignerSession({
+  key: "agent:designer:slack:channel:C123:thread:123.456",
+  hasActiveRun: false,
+  activeRunIds: [],
+});
+restartController.setIssueBody("Latest issue body");
+restartController.setIssueTitle("Latest issue title");
+restartController.setIssueState("closed");
+const sendRestartThreadMessage = (text, userId = "U123") => restartController.hooks.get("before_dispatch")(
+  { channel: "slack", senderId: userId, messageId: "125.001", content: text },
+  { channelId: "slack", accountId: "default", senderId: userId, messageId: "125.001",
+    sessionKey: "agent:designer:slack:channel:C123:thread:123.456" },
+);
+const restarted = await sendRestartThreadMessage("/grill restart", "U456");
+assert.match(restarted.text, /superseded/);
+assert.match(restarted.text, /Continue the requirements discussion there/);
+const supersededBinding = restartController.retained();
+assert.equal(supersededBinding.status, "superseded");
+assert.equal(supersededBinding.proposal, undefined, "Restart invalidates the pending proposal without writing it back");
+assert.equal(supersededBinding.replacementThreadTs, "124.000124");
+assert.match(supersededBinding.replacementPermalink, /p124000124/);
+const replacementBinding = restartController.bindingFor(supersededBinding.replacementThreadTs);
+assert.equal(replacementBinding.status, "active");
+assert.equal(replacementBinding.startedBy, "U456", "The restart operator owns the replacement thread");
+assert.equal(replacementBinding.issueTitle, "Latest issue title");
+assert.equal(replacementBinding.issueBodyHash, createHash("sha256").update("Latest issue body").digest("hex"));
+assert.match(restartController.slackReplies.find(({ kind }) => kind === "root").text, /uses the latest version/);
+assert.equal(restartController.updateCalls.length, 0, "Restart never writes the pending proposal to GitHub");
+assert.equal(restartController.gatewayCalls.filter(({ method }) => method === "agent").length, 1);
+assert.ok(restartController.gatewayCalls.some(({ method, params }) => method === "sessions.describe" &&
+  params.key === "agent:designer:slack:channel:C123:thread:123.456"),
+"Restart inspects the exact bound session before replacement");
+const rootCountAfterRestart = restartController.slackReplies.filter(({ kind }) => kind === "root").length;
+const repeatedRestart = await sendRestartThreadMessage("/grill restart");
+assert.equal(repeatedRestart.text, restarted.text, "Repeated restart in a superseded thread returns the same pointer");
+const supersededStatus = await sendRestartThreadMessage("/grill status");
+assert.equal(supersededStatus.text, restarted.text);
+const supersededReply = await sendRestartThreadMessage("Please add a new point");
+assert.equal(supersededReply.text, restarted.text, "Ordinary replies in the old thread route to the replacement");
+await restartController.action("confirm");
+assert.equal(restartController.updateCalls.length, 0, "A stale button from the superseded thread cannot write");
+assert.equal(restartController.slackReplies.filter(({ kind }) => kind === "root").length, rootCountAfterRestart);
+assert.equal(restartController.gatewayCalls.filter(({ method }) => method === "agent").length, 1);
+
+const proposalRestartController = controllerHarness();
+proposalRestartController.reset();
+let releaseRestartTurn;
+proposalRestartController.setTurnGate(new Promise((resolve) => { releaseRestartTurn = resolve; }));
+const proposalRestart = proposalRestartController.hooks.get("before_dispatch")(
+  { channel: "slack", senderId: "U123", messageId: "125.010", content: "/grill restart" },
+  { channelId: "slack", accountId: "default", senderId: "U123", messageId: "125.010",
+    sessionKey: "agent:designer:slack:channel:C123:thread:123.456" },
+);
+while (!proposalRestartController.gatewayCalls.some(({ method }) => method === "agent")) await new Promise((resolve) => setTimeout(resolve, 0));
+const dispatchingBinding = proposalRestartController.bindingFor("124.000124");
+assert.equal(dispatchingBinding.status, "needs-inspection");
+const replacementProposal = await proposalRestartController.hooks.get("message_sending")(
+  { content: `<agent-crew-proposal>\n${proposalBody}\n</agent-crew-proposal>` },
+  { channelId: "slack", sessionKey: `agent:designer:slack:channel:C123:thread:${dispatchingBinding.threadTs}` },
+);
+assert.equal(replacementProposal.cancel, true);
+assert.equal(proposalRestartController.bindingFor(dispatchingBinding.threadTs).status, "needs-inspection");
+releaseRestartTurn();
+await proposalRestart;
+const restartedProposalBinding = proposalRestartController.bindingFor(dispatchingBinding.threadTs);
+assert.equal(restartedProposalBinding.status, "active");
+assert.equal(restartedProposalBinding.proposal.body, proposalBody,
+  "A proposal emitted during the initial Designer turn survives activation");
+await proposalRestartController.action("confirm", restartedProposalBinding.proposal.proposalId, { threadId: dispatchingBinding.threadTs });
+assert.equal(proposalRestartController.updateCalls.length, 1,
+  "The initial proposal can be approved after the replacement thread becomes active");
+
+restartController.reset();
+restartController.failRead(new GitHubIssueError("GITHUB_READ_FAILED", "Issue is unreadable"));
+const unreadableRestart = await sendRestartThreadMessage("/grill restart");
+assert.match(unreadableRestart.text, /original thread remains active/);
+assert.equal(restartController.retained().status, "active");
+assert.equal(restartController.slackReplies.filter(({ kind }) => kind === "root").length, 0);
+assert.equal(restartController.gatewayCalls.some(({ method }) => method === "agent"), false);
+
+for (const session of [
+  { key: "agent:designer:slack:channel:C123:thread:123.456", hasActiveRun: true },
+  { key: "agent:designer:slack:channel:C123:thread:123.456", hasActiveRun: false, activeRunIds: ["run-1"] },
+  { key: "agent:designer:slack:channel:C123:thread:123.456" },
+]) {
+  restartController.reset();
+  restartController.setPriorDesignerSession(session);
+  const activeSessionRestart = await sendRestartThreadMessage("/grill restart");
+  assert.match(activeSessionRestart.text, /idle state could not be confirmed|session is active/);
+  assert.equal(restartController.retained().status, "active");
+  assert.equal(restartController.readCalls.length, 0);
+  assert.equal(restartController.slackReplies.filter(({ kind }) => kind === "root").length, 0);
+}
+
+for (const blockedStatus of ["needs-inspection", "confirmed", "writing"]) {
+  restartController.reset({ ...binding(), status: blockedStatus });
+  const blockedRestart = await sendRestartThreadMessage("/grill restart");
+  assert.match(blockedRestart.text, new RegExp(blockedStatus));
+  assert.equal(restartController.retained().status, blockedStatus);
+  assert.equal(restartController.readCalls.length, 0);
+  assert.equal(restartController.slackReplies.filter(({ kind }) => kind === "root").length, 0);
+}
+
+restartController.reset();
+restartController.failTurn(new Error("Gateway response timed out"));
+const uncertainRestart = await sendRestartThreadMessage("/grill restart");
+assert.match(uncertainRestart.text, /operator inspection/);
+assert.equal(restartController.retained().status, "superseded");
+const uncertainReplacement = restartController.bindingFor(restartController.retained().replacementThreadTs);
+assert.equal(uncertainReplacement.status, "needs-inspection");
+assert.match(uncertainReplacement.inspectionNote, /operator inspection required/);
+assert.equal((await sendRestartThreadMessage("/grill status")).text, uncertainRestart.text);
+assert.equal(restartController.gatewayCalls.filter(({ method }) => method === "agent").length, 1,
+  "A superseded restart cannot repeat an uncertain Designer dispatch");
+
+restartController.reset();
+let releaseOriginalTurn;
+restartController.setTurnGate(new Promise((resolve) => { releaseOriginalTurn = resolve; }));
+const originalTurn = restartController.hooks.get("before_dispatch")(
+  { channel: "slack", senderId: "U123", messageId: "125.002", content: "Continue this discussion" },
+  { channelId: "slack", accountId: "default", senderId: "U123", messageId: "125.002",
+    sessionKey: "agent:designer:slack:channel:C123:thread:123.456" },
+);
+while (!restartController.gatewayCalls.some(({ method }) => method === "agent")) await new Promise((resolve) => setTimeout(resolve, 0));
+const concurrentRestart = await restartController.hooks.get("before_dispatch")(
+  { channel: "slack", senderId: "U123", messageId: "125.003", content: "/grill restart" },
+  { channelId: "slack", accountId: "default", senderId: "U123", messageId: "125.003",
+    sessionKey: "agent:designer:slack:channel:C123:thread:123.456" },
+);
+assert.match(concurrentRestart.text, /busy/);
+assert.equal(restartController.retained().status, "active");
+releaseOriginalTurn();
+await originalTurn;
+
+restartController.reset();
+restartController.setTurnGate(undefined);
+restartController.failPermalink(new Error("Slack rate limited link lookup"));
+const missingLinkRestart = await sendRestartThreadMessage("/grill restart");
+assert.match(missingLinkRestart.text, /link is temporarily unavailable/);
+assert.equal(restartController.retained().status, "superseded");
+const durableReplacementTs = restartController.retained().replacementThreadTs;
+assert.equal(restartController.bindingFor(durableReplacementTs).status, "active");
+assert.equal(restartController.slackReplies.filter(({ kind }) => kind === "root").length, 1);
+await sendRestartThreadMessage("/grill restart");
+assert.equal(restartController.slackReplies.filter(({ kind }) => kind === "root").length, 1,
+  "Link lookup failure must not create another replacement on retry");
+restartController.failPermalink(undefined);
+assert.match((await sendRestartThreadMessage("/grill status")).text, /https:\/\/example.slack.com/);
+assert.match(restartController.retained().replacementPermalink, /https:\/\/example.slack.com/);
+
+for (const terminal of [{ status: "error" }, { status: "timeout" }, { status: "accepted" }, {}]) {
+  restartController.reset();
+  restartController.setTurnResult(terminal);
+  const failedTerminalRestart = await sendRestartThreadMessage("/grill restart");
+  assert.match(failedTerminalRestart.text, /operator inspection/);
+  assert.equal(restartController.bindingFor(restartController.retained().replacementThreadTs).status, "needs-inspection");
+}
+
+const duplicateController = controllerHarness();
+const duplicateReply = () => duplicateController.hooks.get("before_dispatch")(
+  { channel: "slack", senderId: "U123", messageId: "126.100", content: "Please refine the requirements" },
+  { channelId: "slack", accountId: "default", senderId: "U123", messageId: "126.100",
+    sessionKey: "agent:designer:slack:channel:C123:thread:123.456" },
+);
+await duplicateReply();
+await duplicateController.hooks.get("message_sending")(
+  { content: `<agent-crew-proposal>\n${proposalBody}\n</agent-crew-proposal>` },
+  { channelId: "slack", sessionKey: "agent:designer:slack:channel:C123:thread:123.456" },
+);
+const proposalBeforeDuplicate = duplicateController.retained().proposal;
+await duplicateReply();
+assert.deepEqual(duplicateController.retained().proposal, proposalBeforeDuplicate,
+  "Duplicate Slack delivery must preserve the newly generated proposal");
+assert.equal(duplicateController.gatewayCalls.filter(({ method }) => method === "agent").length, 1);
+
+for (const path of ["startup", "reply", "continue", "recovery"]) {
+  const terminalController = controllerHarness();
+  terminalController.setTurnResult({ status: "error" });
+  let failedThreadTs = "123.456";
+  if (path === "startup") {
+    await terminalController.command("7");
+    failedThreadTs = terminalController.slackReplies.find(({ kind }) => kind === "root").threadTs;
+  } else if (path === "continue") {
+    await terminalController.action("continue");
+  } else if (path === "reply") {
+    await terminalController.hooks.get("before_dispatch")(
+      { channel: "slack", senderId: "U123", messageId: "127.001", content: "Refine this task" },
+      { channelId: "slack", accountId: "default", senderId: "U123", messageId: "127.001",
+        sessionKey: "agent:designer:slack:channel:C123:thread:123.456" },
+    );
+  } else {
+    const inspectedBinding = { ...binding(), status: "needs-inspection" };
+    delete inspectedBinding.proposal;
+    terminalController.reset(inspectedBinding);
+    terminalController.setTurnResult({ status: "error" });
+    await terminalController.gatewayMethods.get("agent-crew.designer.retry-start").handler({
+      params: { channelId: "C123", threadTs: "123.456", operatorUserId: "U123",
+        inspectionNote: "Checked the prior request; no session or turn was created." },
+      respond() {},
+    });
+  }
+  assert.equal(terminalController.bindingFor(failedThreadTs).status, "needs-inspection",
+    `${path} must retain inspection state after a failed terminal response`);
+}
+
 // Replay the pinned runtime's actual before_dispatch projection, rather than
 // jumping directly into the registered command handler as the other fixtures do.
 if (process.argv[2]) {

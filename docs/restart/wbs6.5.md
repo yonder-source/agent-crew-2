@@ -116,6 +116,36 @@ or the selected result's `Grill this issue` button is used. The registered
 native command reaches the Gateway through Socket Mode; ordinary messages
 beginning with `/grill` do not serve as a fallback trigger.
 
+### 6.5.1a Restart an active grilling discussion
+
+An authorized starter or configured Designer operator can send `/grill restart`
+in an active bound thread to start a fresh thread for the same repository and
+issue. Re-read the issue first. Use the latest title and body for the new
+context, disclose content changes in the new thread, allow a closed but readable
+issue, and abort without changing the old thread if the issue is missing or
+unreadable. Permit restart only from `active` and when no Designer turn or issue
+writeback is in flight. Reject restart from `needs-inspection` and `confirmed`;
+invalidate any proposal without writing it back. Query the exact bound Designer
+session with `sessions.describe`; require confirmed idle state (`hasActiveRun`
+false, with no active run IDs or in-flight run). An absent session is idle; a
+missing, malformed or active session blocks restart.
+
+Create the replacement thread and its retained binding before marking the old
+binding `superseded`. If the replacement thread cannot be established, preserve
+the old thread as active. The restart initiator owns the replacement thread.
+Keep the old history, but prevent further Designer turns and issue writes from
+the superseded binding; stale proposal buttons must fail. Retain the replacement
+thread reference, post its link in the old thread, and have later messages,
+`/grill status` and `/grill restart` there return the same link without creating
+another thread. If dispatch to the replacement Designer session is uncertain,
+mark the replacement `needs-inspection`, supersede the old thread, and make the
+link response state that operator inspection is required. `/grill restart` is
+explicit consent and requires no additional confirmation.
+
+**Done when:** An authorized restart creates a distinct bound thread for the
+same issue, while the old thread cannot write back or dispatch more Designer
+turns and reliably directs its participants to the replacement.
+
 ## 6.5.2 Grill and settle the issue
 
 **Work:** Give Designer the bound issue title/body and repository development
@@ -193,6 +223,20 @@ It covers Controller authorization, proposal/writeback safety and duplicate
 delivery boundaries. The pinned Slack package's local dispatch and immediate
 acknowledgement contract was reviewed, but that inspection is not a live Slack
 qualification.
+
+The `/grill restart` Controller fixture additionally covers latest issue
+refresh (including closed issues), active-session refusal, in-flight exclusion,
+proposal invalidation, replacement ownership, superseded-thread routing, stale
+button refusal and uncertain Designer dispatch. These are synthetic results;
+live Slack permalink lookup and restart dispatch remain unqualified.
+
+Designer dispatch waits for the native terminal response and rejects unsuccessful
+or unknown outcomes. Regression fixtures exercise this shared behavior for
+startup, ordinary replies, Continue, operator recovery and restart. Accepted
+Slack reply timestamps are retained before dispatch so duplicate deliveries do
+not discard a later proposal. Replacement references survive permalink lookup
+failure; repeated status/restart controls retry the lookup without creating
+another thread. These checks remain synthetic Controller qualification.
 
 The [2026-11-24 live preflight](evidence/wbs6.5-live-preflight-2026-11-24.md)
 found the running Gateway is not ready: native commands are disabled, the

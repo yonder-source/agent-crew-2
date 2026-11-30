@@ -32,6 +32,7 @@ import {
 } from "./designer-intake.js";
 import {
   postDesignerProposal, postDesignerSearchResults, postDesignerThreadReply, postDesignerThreadRoot,
+  getDesignerThreadPermalink,
   type DesignerSlackBlock,
 } from "./slack-designer-intake.js";
 
@@ -111,7 +112,10 @@ type DesignerThreadBinding = {
   accountId: string;
   threadTs: string;
   startedBy: string;
-  status: "active" | "writing" | "confirmed" | "needs-inspection";
+  status: "active" | "writing" | "confirmed" | "needs-inspection" | "superseded";
+  replacementThreadTs?: string;
+  replacementPermalink?: string;
+  acceptedReplyTs?: string;
   proposal?: { proposalId: string; body: string; bodyHash: string };
   inspectionNote?: string;
   createdAt: string;
@@ -228,7 +232,14 @@ function isDesignerThreadBinding(value: unknown): value is DesignerThreadBinding
     typeof value.accountId === "string" && value.accountId.length > 0 && value.accountId.length <= 128 &&
     typeof value.threadTs === "string" && /^\d{1,20}\.\d{1,9}$/.test(value.threadTs) &&
     typeof value.startedBy === "string" && /^[UW][A-Z0-9]+$/.test(value.startedBy) &&
-    ["active", "writing", "confirmed", "needs-inspection"].includes(String(value.status)) &&
+    ["active", "writing", "confirmed", "needs-inspection", "superseded"].includes(String(value.status)) &&
+    (value.replacementThreadTs === undefined || (typeof value.replacementThreadTs === "string" &&
+      /^\d{1,20}\.\d{1,9}$/.test(value.replacementThreadTs))) &&
+    (value.replacementPermalink === undefined || (typeof value.replacementPermalink === "string" &&
+      value.replacementPermalink.startsWith("https://") && value.replacementPermalink.length <= 2_000)) &&
+    (value.acceptedReplyTs === undefined || (typeof value.acceptedReplyTs === "string" &&
+      /^\d{1,20}\.\d{1,9}$/.test(value.acceptedReplyTs))) &&
+    (value.status !== "superseded" || typeof value.replacementThreadTs === "string") &&
     (value.proposal === undefined || (isRecord(value.proposal) && typeof value.proposal.proposalId === "string" &&
       /^[0-9a-f-]{36}$/.test(value.proposal.proposalId) && typeof value.proposal.body === "string" &&
       value.proposal.body.length <= 64_000 && typeof value.proposal.bodyHash === "string" && /^[a-f0-9]{64}$/.test(value.proposal.bodyHash))) &&
@@ -446,12 +457,12 @@ export default definePluginEntry({
     api.session.state.registerSessionExtension({ namespace: NAMESPACE, description: "Issue admission and workflow status" });
     // Explicit operator credential: use the authenticated public API, not the
     // trusted-plugin-only in-process gateway.request capability.
-    const call = async (method: string, params: unknown) => {
+    const call = async (method: string, params: unknown, expectFinal = false) => {
       const token = process.env.AGENT_CREW_GATEWAY_TOKEN;
       if (!token) throw new Error("AGENT_CREW_GATEWAY_TOKEN is required for dispatch");
       try {
         return await callGatewayFromCli(method, {
-          url: "ws://127.0.0.1:18789", token, timeout: "1210000", json: true,
+          url: "ws://127.0.0.1:18789", token, timeout: "1210000", json: true, expectFinal,
         }, params);
       } catch {
         throw new Error("Gateway request failed; operator inspection required");
@@ -522,7 +533,7 @@ export default definePluginEntry({
       if (!await validateDesignerSlack() || !await validateDesignerAgent()) {
         throw new Error("Designer readiness changed; the turn was not dispatched.");
       }
-      await call("agent", {
+      const result: unknown = await call("agent", {
         idempotencyKey: `designer:${binding.requestId}:${operationId}`,
         agentId: binding.agentId,
         sessionKey: designerSessionKey(binding.agentId, binding.channelId, binding.threadTs),
@@ -534,8 +545,12 @@ export default definePluginEntry({
         accountId: binding.accountId,
         to: `slack:${binding.channelId}`,
         threadId: binding.threadTs,
-      });
+      }, true);
+      if (!isRecord(result) || result.status !== "ok") {
+        throw new Error("Designer terminal outcome was unsuccessful or unavailable; operator inspection required.");
+      }
     };
+    const claimedDesignerThreads = new Set<string>();
     const repositoryGuidance = async (): Promise<string> => {
       if (!config.coding?.repositoryPath) throw new Error("Repository development guidance is unavailable.");
       try {
@@ -547,37 +562,46 @@ export default definePluginEntry({
         throw new Error("Repository development guidance is unavailable.", { cause: error });
       }
     };
-    const startGrilling = async (issue: GitHubIssue, channelId: string, userId: string, accountId: string) => {
+    const createGrillingThread = async (issue: GitHubIssue, channelId: string, userId: string, accountId: string,
+      rootText?: string, initialStatus: DesignerThreadBinding["status"] = "active") => {
       const setting = config.slack?.designer;
       if (!setting || !config.github || !setting.userIds.includes(userId) || setting.channelId !== channelId) {
         throw new Error("Designer intake is unavailable for this Slack user or channel.");
       }
       const guidance = await repositoryGuidance();
-      const root = `<@${userId}> started grilling for <https://github.com/${issue.repository}/issues/${String(issue.number)}|${issue.repository}#${String(issue.number)}>. Continue the requirements discussion in this thread.`;
+      const root = rootText ?? `<@${userId}> started grilling for <https://github.com/${issue.repository}/issues/${String(issue.number)}|${issue.repository}#${String(issue.number)}>. Continue the requirements discussion in this thread.`;
       const threadTs = await postDesignerThreadRoot(channelId, root, (path) => readFile(path, "utf8"));
       const timestamp = new Date().toISOString();
       const binding: DesignerThreadBinding = {
         requestId: randomUUID(), repository: issue.repository, issueNumber: issue.number, issueTitle: issue.title,
         issueBodyHash: createHash("sha256").update(issue.body ?? "").digest("hex"),
         agentId: setting.agentId, channelId, accountId, threadTs, startedBy: userId,
-        status: "active", createdAt: timestamp, updatedAt: timestamp,
+        status: initialStatus, createdAt: timestamp, updatedAt: timestamp,
       };
       await writeDesignerThread(binding);
+      return { binding, guidance };
+    };
+    const startGrilling = async (issue: GitHubIssue, channelId: string, userId: string, accountId: string) => {
+      const { binding, guidance } = await createGrillingThread(issue, channelId, userId, accountId);
+      const key = designerThreadKey(binding.channelId, binding.threadTs);
+      claimedDesignerThreads.add(key);
       try {
         await runDesignerTurn(binding, designerIssuePrompt(issue, guidance), "start");
       } catch {
         const needsInspection = { ...binding, status: "needs-inspection" as const, updatedAt: new Date().toISOString() };
         await writeDesignerThread(needsInspection);
         try {
-          await postDesignerThreadReply(channelId, threadTs,
+          await postDesignerThreadReply(channelId, binding.threadTs,
             "Designer startup outcome needs operator inspection. Check this thread before trying again.",
             (path) => readFile(path, "utf8"));
         } catch {
           // The retained inspection state is authoritative even if reporting also fails.
         }
         throw new Error("Designer startup needs inspection; check the Slack thread before retrying.");
+      } finally {
+        claimedDesignerThreads.delete(key);
       }
-      return { channelId, threadTs, issueNumber: issue.number };
+      return { channelId, threadTs: binding.threadTs, issueNumber: issue.number };
     };
     const validateSlackTransport = async (): Promise<boolean> => {
       const transport: unknown = await call("channels.status", { probe: false });
@@ -1643,7 +1667,10 @@ export default definePluginEntry({
         try {
           const command = parseDesignerCommand(context.args ?? "");
           if (command.kind === "status" || command.kind === "resume") {
-            return designerCommandReply("Send status or resume <inspection-note> as a message in the bound Designer thread.");
+            return designerCommandReply("Send /grill status or /grill resume <inspection-note> as a message in the bound Designer thread.");
+          }
+          if (command.kind === "restart") {
+            return designerCommandReply("Send /grill restart as a message in the bound Designer thread.");
           }
           if (!await validateDesignerSlack()) {
             return designerCommandReply("Designer Slack readiness checks failed; no issue was read or conversation started.");
@@ -1680,7 +1707,30 @@ export default definePluginEntry({
       },
     });
 
-    const claimedDesignerThreads = new Set<string>();
+    const replacementThreadReply = async (binding: DesignerThreadBinding): Promise<string> => {
+      const threadTs = binding.replacementThreadTs;
+      if (!threadTs) return "This Designer thread was superseded, but its replacement link is unavailable; contact a configured operator.";
+      let permalink = binding.replacementPermalink;
+      if (!permalink) {
+        try {
+          permalink = await getDesignerThreadPermalink(binding.channelId, threadTs, (path) => readFile(path, "utf8"));
+          const current = await readDesignerThread(binding.channelId, binding.threadTs);
+          if (current?.status === "superseded" && current.replacementThreadTs === threadTs) {
+            await replaceDesignerThread({ ...current, replacementPermalink: permalink,
+              updatedAt: new Date().toISOString() }, current);
+          }
+        } catch {
+          // The replacement reference is durable; a later status request retries only link lookup.
+        }
+      }
+      const replacement = await readDesignerThread(binding.channelId, threadTs);
+      const inspection = replacement?.status === "needs-inspection"
+        ? " The new thread needs operator inspection; Designer dispatch is not confirmed."
+        : " Continue the requirements discussion there.";
+      const target = permalink ? `<${permalink}|the new grilling thread>`
+        : `the new grilling thread (${threadTs}); its link is temporarily unavailable. Use /grill status here to retry link lookup`;
+      return `Designer status: superseded. Discussion moved to ${target}.${inspection}`;
+    };
     api.registerInteractiveHandler({
       channel: "slack",
       namespace: "agent-crew",
@@ -1810,7 +1860,9 @@ export default definePluginEntry({
       const proposalBody = parseDesignerProposal(event.content);
       if (proposalBody === undefined) return;
       const binding = await readDesignerThread(route.channelId, route.threadTs);
-      if (!binding || binding.status !== "active" || binding.agentId !== config.slack?.designer?.agentId ||
+      const firstRestartTurnInFlight = claimedDesignerThreads.has(designerThreadKey(route.channelId, route.threadTs));
+      if (!binding || (binding.status !== "active" && !(binding.status === "needs-inspection" && firstRestartTurnInFlight)) ||
+          binding.agentId !== config.slack?.designer?.agentId ||
           binding.repository !== config.github?.repository) return;
       const proposalId = randomUUID();
       const updated: DesignerThreadBinding = { ...binding, proposal: { proposalId, body: proposalBody,
@@ -2451,11 +2503,14 @@ export default definePluginEntry({
                 binding.accountId !== (context.accountId ?? "default")) {
               return { handled: true, text: "This Designer thread requires operator inspection." };
             }
+            if (binding.status === "superseded") {
+              return { handled: true, text: await replacementThreadReply(binding) };
+            }
             const text = reply.text.trim();
             if (/^\/grill(?:\s|$)/i.test(text)) {
               let command;
               try { command = parseDesignerCommand(text); } catch {
-                return { handled: true, text: "In a bound Designer thread, use /grill status or /grill resume <inspection-note>." };
+                return { handled: true, text: "In a bound Designer thread, use /grill status, /grill resume <inspection-note> or /grill restart." };
               }
               if (command.kind === "status") {
                 if (binding.startedBy !== reply.userId && !designerSetting.operatorUserIds?.includes(reply.userId)) {
@@ -2472,8 +2527,103 @@ export default definePluginEntry({
                   ? ` Inspection note: ${binding.inspectionNote}` : "";
                 return { handled: true, text: `Designer status: ${binding.status}. <${issueUrl}|${binding.repository}#${String(binding.issueNumber)}>. ${state}${inspection}` };
               }
+              if (command.kind === "restart") {
+                if (binding.startedBy !== reply.userId && !designerSetting.operatorUserIds?.includes(reply.userId)) {
+                  return { handled: true, text: "Only the thread starter or a configured Designer operator can restart this discussion." };
+                }
+                if (binding.status !== "active") {
+                  return { handled: true, text: `This Designer thread cannot be restarted from state ${binding.status}.` };
+                }
+                let supersededBinding: DesignerThreadBinding | undefined;
+                try {
+                  if (!await validateDesignerSlack() || !await validateDesignerAgent()) {
+                    return { handled: true, text: "Designer readiness checks failed; the current thread remains active." };
+                  }
+                  const oldSessionKey = designerSessionKey(binding.agentId, binding.channelId, binding.threadTs);
+                  const sessionResult: unknown = await call("sessions.describe", { key: oldSessionKey });
+                  if (!isRecord(sessionResult) || !Object.hasOwn(sessionResult, "session")) {
+                    return { handled: true, text: "The Designer session's idle state could not be confirmed; the current thread remains active." };
+                  }
+                  const oldSession = sessionResult.session;
+                  if (oldSession !== null && (!isRecord(oldSession) || oldSession.key !== oldSessionKey ||
+                      oldSession.hasActiveRun !== false ||
+                      (Object.hasOwn(oldSession, "inFlightRun") && oldSession.inFlightRun !== null) ||
+                      (Object.hasOwn(oldSession, "activeRunIds") &&
+                        (!Array.isArray(oldSession.activeRunIds) || oldSession.activeRunIds.length > 0)))) {
+                    return { handled: true, text: "The Designer session is active or its idle state could not be confirmed; the current thread remains active." };
+                  }
+                  const issue = await issueProvider.readIssue(binding.repository, binding.issueNumber);
+                  if (issue.repository !== config.github?.repository) {
+                    return { handled: true, text: "The bound issue is outside the configured repository; the current thread remains active." };
+                  }
+                  const latestBodyHash = createHash("sha256").update(issue.body ?? "").digest("hex");
+                  const changed = latestBodyHash !== binding.issueBodyHash || issue.title !== binding.issueTitle;
+                  const rootText = `<@${reply.userId}> restarted grilling for <https://github.com/${issue.repository}/issues/${String(issue.number)}|${issue.repository}#${String(issue.number)}>.${changed ? " The issue title or body changed since the previous discussion; this thread uses the latest version." : ""} Continue in this fresh thread.`;
+                  const prepared = await createGrillingThread(issue, binding.channelId, reply.userId, binding.accountId,
+                    rootText, "needs-inspection");
+                  const currentOld = await readDesignerThread(binding.channelId, binding.threadTs);
+                  if (!currentOld || currentOld.status !== "active") {
+                    throw new Error("The original Designer thread changed while restarting; inspect both threads before continuing.");
+                  }
+                  const superseded: DesignerThreadBinding = {
+                    ...currentOld,
+                    status: "superseded",
+                    replacementThreadTs: prepared.binding.threadTs,
+                    updatedAt: new Date().toISOString(),
+                  };
+                  delete superseded.proposal;
+                  if (!await replaceDesignerThread(superseded, currentOld)) {
+                    throw new Error("The original Designer thread changed while restarting; inspect both threads before continuing.");
+                  }
+                  supersededBinding = superseded;
+                  const newThreadKey = designerThreadKey(prepared.binding.channelId, prepared.binding.threadTs);
+                  let claimedNewThread = false;
+                  try {
+                    if (claimedDesignerThreads.has(newThreadKey)) throw new Error("The new Designer thread is busy; operator inspection is required.");
+                    claimedDesignerThreads.add(newThreadKey);
+                    claimedNewThread = true;
+                    await runDesignerTurn(prepared.binding, designerIssuePrompt(issue, prepared.guidance), `restart:${binding.requestId}`);
+                    const dispatched = await readDesignerThread(prepared.binding.channelId, prepared.binding.threadTs);
+                    if (!dispatched || dispatched.status !== "needs-inspection") {
+                      throw new Error("The new Designer thread state changed after dispatch.");
+                    }
+                    const active: DesignerThreadBinding = { ...dispatched, status: "active", updatedAt: new Date().toISOString() };
+                    delete active.inspectionNote;
+                    if (!await replaceDesignerThread(active, dispatched)) {
+                      throw new Error("The new Designer thread state changed after dispatch.");
+                    }
+                  } catch (error) {
+                    const currentNew = await readDesignerThread(prepared.binding.channelId, prepared.binding.threadTs);
+                    if (currentNew?.status === "needs-inspection") {
+                      const inspection: DesignerThreadBinding = {
+                        ...currentNew,
+                        inspectionNote: error instanceof Error ? error.message.slice(0, 1_000) : "Designer dispatch outcome is uncertain.",
+                        updatedAt: new Date().toISOString(),
+                      };
+                      delete inspection.proposal;
+                      if (await replaceDesignerThread(inspection, currentNew)) {
+                        try {
+                          await postDesignerThreadReply(inspection.channelId, inspection.threadTs,
+                            "Designer dispatch outcome needs operator inspection. Do not resend the prior message.",
+                            (path) => readFile(path, "utf8"));
+                        } catch {
+                          // The retained inspection state remains authoritative.
+                        }
+                      }
+                    }
+                  } finally {
+                    if (claimedNewThread) claimedDesignerThreads.delete(newThreadKey);
+                  }
+                  return { handled: true, text: await replacementThreadReply(superseded) };
+                } catch (error) {
+                  if (supersededBinding) {
+                    return { handled: true, text: `Designer status: superseded. Replacement thread: ${supersededBinding.replacementThreadTs}. Its state could not be read; operator inspection is required.` };
+                  }
+                  return { handled: true, text: `Restart did not replace this thread: ${error instanceof Error ? error.message : "issue or Slack state could not be verified"}. The original thread remains active.` };
+                }
+              }
               if (command.kind !== "resume") {
-                return { handled: true, text: "In a bound Designer thread, use /grill status or /grill resume <inspection-note>." };
+                return { handled: true, text: "In a bound Designer thread, use /grill status, /grill resume <inspection-note> or /grill restart." };
               }
               if (!designerSetting.operatorUserIds?.includes(reply.userId)) {
                 return { handled: true, text: "Only configured Designer operators can retry an inspected thread." };
@@ -2498,7 +2648,14 @@ export default definePluginEntry({
             if (!await validateDesignerSlack()) {
               return { handled: true, text: "Designer Slack readiness checks failed; the reply was not sent to the Designer." };
             }
-            const revised = { ...binding, updatedAt: new Date().toISOString() };
+            const replyOrder = (value: string) => {
+              const [seconds = "", fraction = ""] = value.split(".");
+              return BigInt(seconds) * 1_000_000_000n + BigInt(fraction.padEnd(9, "0"));
+            };
+            if (binding.acceptedReplyTs && replyOrder(reply.messageTs) <= replyOrder(binding.acceptedReplyTs)) {
+              return { handled: true };
+            }
+            const revised = { ...binding, acceptedReplyTs: reply.messageTs, updatedAt: new Date().toISOString() };
             delete revised.proposal;
             if (!await replaceDesignerThread(revised, binding)) {
               return { handled: true, text: "Designer thread changed; resend this message." };
