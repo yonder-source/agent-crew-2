@@ -1,3 +1,4 @@
+import { parseSlackSessionRoute } from "./slack-session.js";
 import { normalizeSlackUserId } from "./slack-task-reply.js";
 import type { GitHubIssue } from "./github-issues.js";
 
@@ -8,7 +9,6 @@ export type DesignerButtonAction =
   | { kind: "start"; issueNumber: number }
   | { kind: "confirm" | "continue"; proposalId: string };
 
-const timestamp = (value: unknown): value is string => typeof value === "string" && /^\d{1,20}\.\d{1,9}$/.test(value);
 const hasControlCharacters = (value: string): boolean => {
   for (const character of value) {
     const code = character.charCodeAt(0);
@@ -81,17 +81,9 @@ export function parseSlackCommandChannel(value: unknown): string | undefined {
 }
 
 export function parseSlackThreadRoute(value: unknown): SlackThreadRoute | undefined {
-  if (typeof value !== "string") return undefined;
-  const match = /^agent:[a-z][a-z0-9_-]*:slack:channel:([cCgG][A-Za-z0-9]+)(?::thread:(\d{1,20}\.\d{1,9}))?$/.exec(value);
-  if (!match?.[1]) return undefined;
-  return { channelId: match[1].toUpperCase(), ...(timestamp(match[2]) ? { threadTs: match[2] } : {}) };
-}
-
-export function designerSessionKey(agentId: string, channelId: string, threadTs: string): string {
-  if (!/^[a-z][a-z0-9_-]*$/.test(agentId) || !/^[CG][A-Z0-9]+$/.test(channelId) || !timestamp(threadTs)) {
-    throw new Error("Invalid Designer thread route.");
-  }
-  return `agent:${agentId}:slack:channel:${channelId}:thread:${threadTs}`;
+  const route = parseSlackSessionRoute(value);
+  if (!route) return undefined;
+  return { channelId: route.channelId, ...(route.threadTs === undefined ? {} : { threadTs: route.threadTs }) };
 }
 
 export function designerIssuePrompt(issue: GitHubIssue, repositoryGuidance: string): string {

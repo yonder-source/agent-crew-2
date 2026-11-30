@@ -1,10 +1,11 @@
+import { createGatewayClient } from "../dist/gateway-client.js";
 import { normalizeSlackUserId, parseSlackTaskReply } from "../dist/slack-task-reply.js";
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { performance } from "node:perf_hooks";
 import { createContext, runInContext } from "node:vm";
-import { designerIssuePrompt, designerSessionKey, isCurrentDesignerProposal, isDesignerButtonAuthorized,
+import { designerIssuePrompt, isCurrentDesignerProposal, isDesignerButtonAuthorized,
   parseDesignerButton, parseDesignerCommand, parseDesignerProposal, parseSlackCommandChannel,
   parseSlackThreadRoute } from "../dist/designer-intake.js";
 import { GitHubIssueError, OctokitGitHubIssueProvider } from "../dist/github-issues.js";
@@ -12,6 +13,101 @@ import { connectionConfig } from "../dist/setup-config.js";
 import { postDesignerProposal, postDesignerSearchResults, postDesignerThreadReply,
   postDesignerThreadRoot, getDesignerThreadPermalink } from "../dist/slack-designer-intake.js";
 import { parseConfig } from "../src/config.mjs";
+
+const sessionBinding = { agentId: "designer", channelId: "C123", threadTs: "123.456", accountId: "default", requestId: "fixture" };
+let sessionResponse;
+const sessionCalls = [];
+const sessionClient = createGatewayClient(async (method, params, expectFinal) => {
+  sessionCalls.push({ method, params, expectFinal });
+  return method === "agent" ? { status: "ok" } : sessionResponse;
+});
+for (const channel of ["C123", "c123"]) {
+  sessionResponse = { session: { key: `agent:designer:slack:channel:${channel}:thread:123.456`, hasActiveRun: false, activeRunIds: [], inFlightRun: null } };
+  assert.equal((await sessionClient.designerSessions.inspect(sessionBinding)).status, "idle");
+}
+for (const channel of ["C1AB2", "c1ab2", "c1Ab2"]) {
+  sessionResponse = { session: { key: `agent:designer:slack:channel:${channel}:thread:123.456`, hasActiveRun: false } };
+  assert.equal((await sessionClient.designerSessions.inspect({ ...sessionBinding, channelId: "C1AB2" })).status, "idle");
+}
+for (const key of [
+  "agent:coding:slack:channel:c123:thread:123.456",
+  "agent:designer:slack:channel:c999:thread:123.456",
+  "agent:designer:slack:channel:c123:thread:123.457",
+  "agent:Designer:slack:channel:c123:thread:123.456",
+  "agent:designer:slack:channel:c123",
+  "agent:designer:slack:channel:c123:thread:123.456:extra",
+]) {
+  sessionResponse = { session: { key, hasActiveRun: false } };
+  const state = await sessionClient.designerSessions.inspect(sessionBinding);
+  assert.equal(state.status, "blocked");
+  assert.ok(state.reasons.includes("session_key_mismatch"));
+}
+for (const session of [undefined, [], "bad", {},
+  { key: "agent:designer:slack:channel:c123:thread:123.456", hasActiveRun: true },
+  { key: "agent:designer:slack:channel:c123:thread:123.456" },
+  { key: "agent:designer:slack:channel:c123:thread:123.456", hasActiveRun: false, inFlightRun: {} },
+  { key: "agent:designer:slack:channel:c123:thread:123.456", hasActiveRun: false, activeRunIds: ["run"] },
+  { key: "agent:designer:slack:channel:c123:thread:123.456", hasActiveRun: false, activeRunIds: "bad" },
+]) {
+  sessionResponse = { session };
+  assert.equal((await sessionClient.designerSessions.inspect(sessionBinding)).status, "blocked");
+}
+for (const response of [undefined, {}, [], { session: undefined }]) {
+  sessionResponse = response;
+  assert.equal((await sessionClient.designerSessions.inspect(sessionBinding)).status, "blocked");
+}
+sessionResponse = { session: null };
+assert.equal((await sessionClient.designerSessions.inspect(sessionBinding)).status, "absent");
+await sessionClient.designerSessions.run(sessionBinding, "Clarify scope", "start");
+assert.equal(sessionCalls.at(-1).params.sessionKey, sessionCalls[0].params.key,
+  "Dispatch and inspection must use the same canonical session identity");
+assert.equal(sessionCalls.at(-1).expectFinal, true);
+const callCount = sessionCalls.length;
+for (const key of ["agent:designer:slack:channel:C123:thread:123.456", "agent:designer:slack:channel:c123:thread:123.456", "other",
+  ["agent:designer", ":slack:", "channel:", "C123", ":thread:", "123.456"].join(""),
+  Array.from("agent:designer:slack:channel:C123:thread:123.456", (char) => String.fromCharCode(char.charCodeAt(0))).join(""),
+]) {
+  for (const method of ["sessions.describe", "sessions.create", "sessions.pluginPatch"]) {
+    await assert.rejects(sessionClient.call(method, { key }), /designerSessions/);
+  }
+}
+await assert.rejects(sessionClient.call("agent", {}), /designerSessions/);
+await assert.rejects(sessionClient.call("sessions.list", {}), /supported Gateway operation/);
+assert.equal(sessionCalls.length, callCount, "Bypasses must fail before calling the Gateway");
+for (const changed of [{ agentId: "Designer" }, { channelId: "c123" }, { threadTs: "123.456:extra" }]) {
+  await assert.rejects(sessionClient.designerSessions.inspect({ ...sessionBinding, ...changed }), /Invalid Slack thread route/);
+}
+assert.equal(sessionCalls.length, callCount, "Invalid bindings must be rejected before accessing the Gateway");
+await assert.rejects(createGatewayClient(async () => { throw new Error("unavailable"); }).designerSessions.inspect(sessionBinding), /operator inspection required/);
+
+const codingKey = `agent:coding:agent-crew-${"a".repeat(32)}`;
+const inventoryRows = [
+  { key: codingKey, hasActiveRun: false, secret: "RAW-ROW-CANARY", details: { run: "PRIVATE-RUN" } },
+  { key: `agent:coding:agent-crew-${"b".repeat(32)}`, hasActiveRun: true },
+  { key: `agent:coding:agent-crew-${"c".repeat(32)}`, hasActiveRun: false, activeRunId: "active" },
+  { key: `agent:coding:agent-crew-${"d".repeat(32)}` },
+  { key: `agent:coding:agent-crew-${"e".repeat(32)}`, hasActiveRun: false, activeRunId: 42 },
+  { key: "agent:designer:slack:channel:C123:thread:123.456", hasActiveRun: false },
+  { key: "agent:main:other" }, null, {},
+];
+sessionResponse = { sessions: inventoryRows, totalCount: inventoryRows.length, secret: "RAW-ENVELOPE-CANARY" };
+const codingInventory = await sessionClient.listCodingSessions();
+assert.deepEqual(codingInventory, [
+  { sessionKey: codingKey, runState: "idle" },
+  { sessionKey: `agent:coding:agent-crew-${"b".repeat(32)}`, runState: "active" },
+  { sessionKey: `agent:coding:agent-crew-${"c".repeat(32)}`, runState: "active" },
+  { sessionKey: `agent:coding:agent-crew-${"d".repeat(32)}`, runState: "unknown" },
+  { sessionKey: `agent:coding:agent-crew-${"e".repeat(32)}`, runState: "unknown" },
+]);
+assert.doesNotMatch(JSON.stringify(codingInventory), /CANARY|PRIVATE-RUN|slack/);
+assert.deepEqual(sessionCalls.at(-1), { method: "sessions.list", params: { archived: "all", limit: 5000 }, expectFinal: undefined });
+for (const response of [undefined, {}, { sessions: null }, { sessions: Array(5000).fill({}) },
+  { sessions: [], hasMore: true }, { sessions: [], nextOffset: 1 },
+  { sessions: [], nextCursor: "next" }, { sessions: [], totalCount: 1 },
+]) {
+  sessionResponse = response;
+  await assert.rejects(sessionClient.listCodingSessions(), /inventory is incomplete|inventory is paginated/);
+}
 
 const issue = (number, overrides = {}) => ({
   number,
@@ -55,8 +151,7 @@ assert.deepEqual(parseSlackThreadRoute("agent:designer:slack:channel:c123:thread
   channelId: "C123", threadTs: "123.456",
 });
 assert.equal(parseSlackThreadRoute("agent:designer:slack:channel:C123:thread:bad"), undefined);
-assert.equal(designerSessionKey("designer", "C123", "123.456"),
-  "agent:designer:slack:channel:C123:thread:123.456");
+
 assert.deepEqual(parseDesignerButton("start:7"), { kind: "start", issueNumber: 7 });
 assert.deepEqual(parseDesignerButton("confirm:123e4567-e89b-42d3-a456-426614174000"), {
   kind: "confirm", proposalId: "123e4567-e89b-42d3-a456-426614174000",
@@ -284,7 +379,7 @@ function controllerHarness() {
   };
   const context = createContext({
     assert, Error, createHash, randomUUID, performance, parseConfig, normalizeSlackUserId, parseSlackTaskReply,
-    designerIssuePrompt, designerSessionKey, isCurrentDesignerProposal, isDesignerButtonAuthorized,
+    designerIssuePrompt, isCurrentDesignerProposal, isDesignerButtonAuthorized,
     parseDesignerButton, parseDesignerCommand, parseDesignerProposal, parseSlackCommandChannel, parseSlackThreadRoute,
     getDesignerThreadPermalink: async (_channel, thread) => {
       if (permalinkFailure) throw permalinkFailure;
@@ -333,13 +428,13 @@ function controllerHarness() {
     validateSlackSettings: async () => [{ id: "designer-fixture", status: "passed", message: "Fixture passed" }],
     slackCredentialStatus: async () => ({ ready: true }),
     definePluginEntry: (entry) => entry,
-    callGatewayFromCli: async (method, _options, params) => {
+    createRuntimeGatewayClient: () => createGatewayClient(async (method, params, expectFinal = false) => {
       gatewayCalls.push({ method, params });
       if (method === "config.get") return {
         config: { agents: { entries: { designer: { tools: { deny: ["*"] } } } } },
       };
       if (method === "agent") {
-        assert.equal(_options.expectFinal, true, "Designer dispatch must await the terminal RPC response");
+        assert.equal(expectFinal, true, "Designer dispatch must await the terminal RPC response");
         assert.equal(typeof params.idempotencyKey, "string", "Designer turns require an idempotency key");
         assert.match(params.idempotencyKey, /^designer:[0-9a-f-]{36}:/);
         if (turnGate) await turnGate;
@@ -350,7 +445,7 @@ function controllerHarness() {
       if (method === "channels.status") return { channelAccounts: { slack: [{ accountId: "default", running: true, connected: slackConnected }] } };
       if (method === "sessions.describe") return { session: priorDesignerSession };
       throw new Error(`Unexpected Gateway method: ${method}`);
-    },
+    }),
   });
   runInContext(source, context);
   context.entry.register({
@@ -371,7 +466,7 @@ function controllerHarness() {
     },
     on(name, handler) { hooks.set(name, handler); },
     registerService() {},
-    logger: { info() {}, error() {} },
+    logger: { info() {}, warn() {}, error() {} },
   });
   const action = async (kind, proposalId = proposalIdForController, options = {}) => {
     return await interactiveHandler({
@@ -487,7 +582,7 @@ assert.match((await statusController.command("resume A sufficiently detailed ins
 const restartController = controllerHarness();
 restartController.reset();
 restartController.setPriorDesignerSession({
-  key: "agent:designer:slack:channel:C123:thread:123.456",
+  key: "agent:designer:slack:channel:c123:thread:123.456",
   hasActiveRun: false,
   activeRunIds: [],
 });
@@ -516,7 +611,7 @@ assert.match(restartController.slackReplies.find(({ kind }) => kind === "root").
 assert.equal(restartController.updateCalls.length, 0, "Restart never writes the pending proposal to GitHub");
 assert.equal(restartController.gatewayCalls.filter(({ method }) => method === "agent").length, 1);
 assert.ok(restartController.gatewayCalls.some(({ method, params }) => method === "sessions.describe" &&
-  params.key === "agent:designer:slack:channel:C123:thread:123.456"),
+  params.key === "agent:designer:slack:channel:c123:thread:123.456"),
 "Restart inspects the exact bound session before replacement");
 const rootCountAfterRestart = restartController.slackReplies.filter(({ kind }) => kind === "root").length;
 const repeatedRestart = await sendRestartThreadMessage("/grill restart");

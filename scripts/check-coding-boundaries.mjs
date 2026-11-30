@@ -1,3 +1,4 @@
+import { createGatewayClient } from "../dist/gateway-client.js";
 import { authorizesSlackTaskReply, isReplyAfterSlackConnection, parseSlackTaskReply } from "../dist/slack-task-reply.js";
 import { isSlackTaskThread } from "../dist/slack-task-thread.js";
 import { TaskBaseError, TaskPushError } from "../dist/repository-clone.js";
@@ -191,7 +192,7 @@ function harness(initialSession = null, appMode = false, slackDraft = {},
       coding: { agentId: "coding", repositoryPath, ...(tokenBudget !== undefined ? { tokenBudget } : {}) },
     }),
     definePluginEntry: (entry) => entry,
-    callGatewayFromCli: async (method, _options, params) => {
+    createRuntimeGatewayClient: () => createGatewayClient(async (method, params) => {
       calls.push({ method, params });
       if (method === "channels.status") return { channelAccounts: { slack: [{ accountId: "default", running: true, connected: true, lastConnectedAt: connectedAt }] } };
       if (method === "sessions.list") return inventory;
@@ -263,7 +264,7 @@ function harness(initialSession = null, appMode = false, slackDraft = {},
       } } };
       }
       throw new Error(`Unexpected method: ${method}`);
-    },
+    }),
   });
   runInContext(source, context);
   context.entry.register({
@@ -275,7 +276,7 @@ function harness(initialSession = null, appMode = false, slackDraft = {},
     registerInteractiveHandler() {},
     on(name, handler) { hooks.set(name, handler); },
   registerService() {},
-    logger: { info() {}, error() {} },
+    logger: { info() {}, warn() {}, error() {} },
   });
   async function method(name, params) {
     let answer;

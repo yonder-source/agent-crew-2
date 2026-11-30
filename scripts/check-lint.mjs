@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { tmpdir } from "node:os";
 import { ESLint } from "eslint";
@@ -54,6 +54,11 @@ try {
   rmSync(coverage, { recursive: true, force: true });
 }
 const typed = await eslint.calculateConfigForFile("src/index.ts");
+const boundaryLint = new ESLint({ overrideConfigFile: true, overrideConfig: {
+  files: ["**/*.{ts,mjs}"],
+  plugins: { architecture: typed.plugins.architecture },
+  rules: { "architecture/session-boundary": "error" },
+} });
 for (const rule of ["no-unsafe-type-assertion", "no-floating-promises", "no-misused-promises"]) {
   assert.equal(typed.rules[`@typescript-eslint/${rule}`][0], 2, rule);
 }
@@ -143,10 +148,56 @@ try {
   check("restriction.mjs", 'console.log(new Function("return 1"));', ["no-new-func"]);
   check("restriction.mjs", `
     import { createHash } from "node:crypto";
-    import { callGatewayFromCli } from "openclaw/plugin-sdk/gateway-runtime";
     export { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
-    console.log(createHash, callGatewayFromCli);
+    console.log(createHash);
   `, []);
+  for (const code of [
+    'import { callGatewayFromCli as raw } from "openclaw/plugin-sdk/gateway-runtime"; console.log(raw);',
+    'import { gatewayRequest as raw } from "../gateway-transport.js"; console.log(raw);',
+    'import * as raw from "../gateway-transport.js"; console.log(raw);',
+    'import { createGatewayClient } from "../gateway-client.js"; console.log(createGatewayClient);',
+    'export { gatewayRequest } from "../gateway-transport.js";',
+    'export * from "../designer-session.js";',
+    'import { createDesignerSessions } from "../designer-session.js"; console.log(createDesignerSessions);',
+    'import { slackThreadSessionKey as key } from "../slack-session.js"; console.log(key);',
+    'import * as sessions from "../slack-session.js"; console.log(sessions);',
+  ]) check("session-boundary.mjs", code, ["architecture/session-boundary"]);
+  check("session-boundary.mjs", 'import { parseSlackSessionRoute as route } from "../slack-session.js"; console.log(route);', []);
+  check("session-strings.mjs", 'console.log(":slack:" + "channel:");', []);
+  const shadowModule = join(directory, "gateway-client.mjs");
+  writeFileSync(shadowModule, "export const createGatewayClient = () => ({});");
+  const shadowImport = `./${relative(join(root, "src"), shadowModule).replaceAll("\\", "/")}`;
+  const shadowResults = await boundaryLint.lintText(`import { createGatewayClient } from ${JSON.stringify(shadowImport)}; console.log(createGatewayClient);`,
+    { filePath: "src/gateway-transport.ts" });
+  assert.ok(shadowResults[0].messages.some(message => message.ruleId === "architecture/session-boundary"),
+    "The real transport owner cannot import a same-name replacement client");
+  const aliasModule = join(directory, "client-alias.ts");
+  symlinkSync(join(root, "src/gateway-client.ts"), aliasModule);
+  check("alias-import.mjs", 'import { createGatewayClient } from "./client-alias.ts"; console.log(createGatewayClient);', ["architecture/session-boundary"]);
+  const aliasImport = `./${relative(join(root, "src"), aliasModule).replaceAll("\\", "/")}`;
+  const aliasResults = await boundaryLint.lintText(`import { createGatewayClient } from ${JSON.stringify(aliasImport)}; console.log(createGatewayClient);`,
+    { filePath: "src/gateway-transport.ts" });
+  assert.equal(aliasResults[0].errorCount + aliasResults[0].warningCount, 0,
+    "A symlink to the canonical client is allowed only for its real owner");
+  for (const [file, safe, unsafe, expectedRule] of [
+    ["src/gateway-transport.ts",
+      'import { createGatewayClient } from "./gateway-client.js"; console.log(createGatewayClient);',
+      'import { createGatewayClient } from "./escape/gateway-client.ts"; console.log(createGatewayClient);',
+      "architecture/session-boundary"],
+    ["src/gateway-transport.ts",
+      'import { createGatewayClient } from "./../src/gateway-client.js"; console.log(createGatewayClient);',
+      'export { createGatewayClient } from "./gateway-client.js";',
+      "architecture/session-boundary"],
+    ["src/index.ts",
+      'import { createRuntimeGatewayClient } from "./gateway-transport.js"; console.log(createRuntimeGatewayClient);',
+      'import { createRuntimeGatewayClient } from "./escape/gateway-transport.ts"; console.log(createRuntimeGatewayClient);',
+      "architecture/session-boundary"],
+  ]) {
+    const accepted = await boundaryLint.lintText(safe, { filePath: file });
+    assert.equal(accepted[0].errorCount + accepted[0].warningCount, 0, JSON.stringify(accepted[0].messages));
+    const rejected = await boundaryLint.lintText(unsafe, { filePath: file });
+    assert.ok(rejected[0].messages.some(message => message.ruleId === expectedRule), `${file}: ${JSON.stringify(rejected[0].messages)}`);
+  }
   // Lint text at real exception paths to prove the rule is narrowed, not disabled.
   for (const [file, safe, unsafe, expectedRule] of [
     ...[
@@ -176,7 +227,7 @@ try {
       'import vm from "node:vm"; console.log(vm);', "no-restricted-imports"],
   ]) {
     const accepted = await eslint.lintText(safe, { filePath: file });
-    assert.equal(accepted[0].errorCount, 0, JSON.stringify(accepted[0].messages));
+    assert.equal(accepted[0].errorCount, 0, `${file}: ${safe}: ${JSON.stringify(accepted[0].messages)}`);
     const rejected = await eslint.lintText(unsafe, { filePath: file });
     assert.ok(expectedRule, `Missing expected rule for ${file}: ${unsafe}`);
     assert.ok(rejected[0].messages.some((message) => message.ruleId === expectedRule),

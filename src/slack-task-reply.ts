@@ -1,3 +1,4 @@
+import { parseSlackSessionRoute } from "./slack-session.js";
 import type { SlackTaskThread } from "./slack-task-thread.js";
 
 export type SlackTaskReply = { channelId: string; threadTs: string; messageTs: string; userId: string; text: string };
@@ -16,9 +17,9 @@ export function parseSlackTaskReply(event: unknown, context: unknown): SlackTask
       !userId ||
       normalizeSlackUserId(event.senderId) !== userId || event.messageId !== context.messageId || !timestamp(context.messageId) ||
       typeof event.content !== "string" || !event.content.trim() || event.content.length > 16_000) return undefined;
-  const match = /^agent:[a-z][a-z0-9_-]*:slack:channel:([cCgG][A-Za-z0-9]+):thread:(\d{1,20}\.\d{1,9})$/.exec(context.sessionKey);
-  if (!match?.[1] || !match[2]) return undefined;
-  return { channelId: match[1].toUpperCase(), threadTs: match[2], messageTs: context.messageId,
+  const route = parseSlackSessionRoute(context.sessionKey);
+  if (!route?.threadTs) return undefined;
+  return { channelId: route.channelId, threadTs: route.threadTs, messageTs: context.messageId,
     userId, text: event.content };
 }
 

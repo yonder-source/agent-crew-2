@@ -337,6 +337,24 @@ the link response must say that operator inspection is required and must not
 imply that grilling started successfully. Restart itself is explicit consent;
 no second confirmation is required.
 
+Designer session access has one adapter for dispatch, identity and idle-state
+inspection. Its callers receive absent, idle or blocked state, never raw
+Designer session keys or responses. The shared Slack session parser/builder
+normalizes the channel component; identity comparison retains agent and thread
+identity. Recovery requires absent state; restart accepts absent or confirmed
+idle state. Binding fields share one type and blocked reasons are a closed union.
+
+The runtime Gateway factory hides its raw transport. The generic client rejects
+Designer dispatch, Slack session reads/writes, and raw session-list requests,
+regardless of how a caller constructs a key. Coding inventory is a separate
+operation returning only validated coding issue session keys and normalized
+active/idle/unknown state, with pagination and completeness checked internally.
+Coding metadata inspection retains its existing issue-session authorization.
+ESLint checks canonical module paths and importer ownership, including NodeNext
+source extensions and symlinks. It does not claim to detect every possible
+string construction. Shared checks cover known import and API bypasses and
+runtime canonicalization; live Slack acceptance remains separate.
+
 Wait for and validate the Designer run's terminal result before releasing the
 thread's execution claim; an accepted RPC response is not completion. Failed or
 unavailable terminal results require inspection on startup, reply, continuation,

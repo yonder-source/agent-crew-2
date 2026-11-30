@@ -1,3 +1,4 @@
+import { createGatewayClient } from "../dist/gateway-client.js";
 import { authorizesSlackTaskReply, isReplyAfterSlackConnection, parseSlackTaskReply } from "../dist/slack-task-reply.js";
 import { isSlackTaskThread, postTaskSlackMessage } from "../dist/slack-task-thread.js";
 import { performance } from "node:perf_hooks";
@@ -48,7 +49,7 @@ const context = createContext({ authorizesSlackTaskReply, isReplyAfterSlackConne
   },
   IssueDiscovery: class {},
   parseConfig: () => ({ environment: "test", github: { repository: "owner/repo", pollIntervalMs: 60_000 } }), definePluginEntry: (entry) => entry,
-  callGatewayFromCli: async (method, _options, params) => {
+  createRuntimeGatewayClient: () => createGatewayClient(async (method, params) => {
     calls.push(method);
     if (method === "sessions.describe") return { session };
     if (method === "sessions.create") { session = { pluginExtensions: [] }; return {}; }
@@ -67,7 +68,7 @@ const context = createContext({ authorizesSlackTaskReply, isReplyAfterSlackConne
       } } };
     }
     throw new Error(`Unexpected method: ${method}`);
-  },
+  }),
 });
 runInContext(source, context);
 context.entry.register({
@@ -82,7 +83,7 @@ context.entry.register({
   registerInteractiveHandler() {},
   on() {},
   registerService() {},
-  logger: { info() {}, error() {} },
+  logger: { info() {}, warn() {}, error() {} },
 });
 const params = { repository: "owner/repo", issueNumber: 1 };
 const dispatch = async () => {
