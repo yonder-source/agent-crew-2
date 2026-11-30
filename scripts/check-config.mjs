@@ -49,7 +49,7 @@ assert.throws(
 // Exercise the native manifest schema as well as the parser.
 codingExample.plugins.entries["agent-crew"].config.slack = {
   coding: { agentId: "coding", channelId: "C123", userIds: ["U123"] },
-  designer: { agentId: "designer", channelId: "G456", userIds: ["U123"] },
+  designer: { agentId: "designer", channelId: "G456", userIds: ["U123"], operatorUserIds: ["U123"] },
 };
 const directory = mkdtempSync(join(tmpdir(), "agent-crew-config-"));
 try {
@@ -63,6 +63,17 @@ try {
   assert.ifError(codingConfigValidation.error);
   assert.equal(codingConfigValidation.status, 0,
     codingConfigValidation.stdout + codingConfigValidation.stderr);
+  const invalidCodingOperators = structuredClone(codingExample);
+  invalidCodingOperators.plugins.entries["agent-crew"].config.slack.coding.operatorUserIds = ["U123"];
+  writeFileSync(codingExamplePath, JSON.stringify(invalidCodingOperators));
+  const invalidCodingValidation = spawnSync("openclaw", ["config", "validate", "--json"], {
+    encoding: "utf8",
+    env: { ...process.env, OPENCLAW_CONFIG_PATH: codingExamplePath },
+    timeout: 30_000,
+  });
+  assert.ifError(invalidCodingValidation.error);
+  assert.equal(invalidCodingValidation.status, 1,
+    "Native schema must reject Designer-only operatorUserIds on coding.");
   for (const config of [{}, { environment: { value: "test-secret" } }]) {
     const fixture = JSON.parse(readFileSync(new URL("../openclaw.json", import.meta.url), "utf8"));
     fixture.plugins.entries["agent-crew"].config = config;
