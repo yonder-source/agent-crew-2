@@ -4,6 +4,7 @@ export function codingPrompt(task: {
 }): string {
   return [
     "Controller task authorization (authoritative):",
+    "Respond in English in all user-facing progress updates and in the final JSON summary. Preserve code, identifiers, and quoted source text as written.",
     JSON.stringify({
       repository: task.repository, issueNumber: task.number,
       workspacePath: task.workspacePath, branch: task.branch,
