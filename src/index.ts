@@ -1718,6 +1718,7 @@ export default definePluginEntry({
       },
     });
 
+    const claimedDesignerThreads = new Set<string>();
     api.registerInteractiveHandler({
       channel: "slack",
       namespace: "agent-crew",
@@ -1752,6 +1753,7 @@ export default definePluginEntry({
           await respond("This issue selection is invalid or no longer authorized.");
           return { handled: true };
         }
+        let claimedKey: string | undefined;
         try {
           if (!await validateDesignerSlack()) throw new Error("Designer Slack readiness checks failed; no conversation was started.");
           if (!await validateDesignerAgent()) throw new Error("Designer agent must have all tools denied before intake can start.");
@@ -1760,6 +1762,10 @@ export default definePluginEntry({
             await startGrilling(issue, setting.channelId, userId, typeof value.accountId === "string" ? value.accountId : "default");
             await respond(`Started a new grilling thread for ${issue.repository}#${String(issue.number)}.`);
           } else if (decision && typeof value.threadId === "string") {
+            const key = designerThreadKey(setting.channelId, value.threadId);
+            if (claimedDesignerThreads.has(key)) throw new Error("Designer thread is busy; retry after its current operation settles.");
+            claimedDesignerThreads.add(key);
+            claimedKey = key;
             const binding = await readDesignerThread(setting.channelId, value.threadId);
             if (!binding) throw new Error("This Designer thread is no longer available.");
             if (binding.status === "writing") throw new Error("This proposal is already being processed; inspect the issue before retrying.");
@@ -1827,6 +1833,8 @@ export default definePluginEntry({
           }
         } catch (error) {
           await respond(error instanceof Error ? error.message : "Designer intake could not start; inspect before retrying.");
+        } finally {
+          if (claimedKey) claimedDesignerThreads.delete(claimedKey);
         }
         return { handled: true };
       },
@@ -2390,7 +2398,6 @@ export default definePluginEntry({
     }, { scope: "operator.write", sessionAccess: { mode: "write" } });
 
     const claimedSlackThreads = new Map<string, symbol>();
-    const claimedDesignerThreads = new Set<string>();
 
     api.registerGatewayMethod("agent-crew.designer.retry-start", async ({ params, respond }) => {
       let claimedKey: string | undefined;
@@ -2464,6 +2471,11 @@ export default definePluginEntry({
         const threadKey = designerThreadKey(route.channelId, route.threadTs);
         let releaseDesignerClaim = false;
         try {
+          if (claimedDesignerThreads.has(threadKey)) {
+            return { handled: true, text: "Designer is busy with another reply; send this message again when the thread is ready." };
+          }
+          claimedDesignerThreads.add(threadKey);
+          releaseDesignerClaim = true;
           const binding = await readDesignerThread(route.channelId, route.threadTs);
           if (binding) {
             if (!event || typeof event !== "object" || typeof event.content !== "string" ||
@@ -2478,18 +2490,18 @@ export default definePluginEntry({
             const reply = parseSlackTaskReply(event, context);
             if (!reply || reply.channelId !== binding.channelId || reply.threadTs !== binding.threadTs ||
                 event.content.startsWith("Slack interaction: ")) return { handled: true };
-            if (claimedDesignerThreads.has(threadKey)) {
-              return { handled: true, text: "Designer is busy with another reply; send this message again when the thread is ready." };
-            }
             if (!await validateDesignerSlack()) {
               return { handled: true, text: "Designer Slack readiness checks failed; the reply was not sent to the Designer." };
             }
-            claimedDesignerThreads.add(threadKey);
-            releaseDesignerClaim = true;
+            const revised = { ...binding, updatedAt: new Date().toISOString() };
+            delete revised.proposal;
+            if (!await replaceDesignerThread(revised, binding)) {
+              return { handled: true, text: "Designer thread changed; resend this message." };
+            }
             try {
-              await runDesignerTurn(binding, reply.text, `reply:${reply.messageTs}`);
+              await runDesignerTurn(revised, reply.text, `reply:${reply.messageTs}`);
             } catch {
-              await writeDesignerThread({ ...binding, status: "needs-inspection", updatedAt: new Date().toISOString() });
+              await writeDesignerThread({ ...revised, status: "needs-inspection", updatedAt: new Date().toISOString() });
               return { handled: true, text: "Designer reply outcome needs operator inspection; do not resend it automatically." };
             }
             return { handled: true };

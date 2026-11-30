@@ -1,4 +1,4 @@
-import { normalizeSlackUserId } from "../dist/slack-task-reply.js";
+import { normalizeSlackUserId, parseSlackTaskReply } from "../dist/slack-task-reply.js";
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -233,6 +233,7 @@ function controllerHarness() {
   let updateFailure;
   let readFailure;
   let priorDesignerSession = null;
+  let turnGate;
   let searchResults = { issues: [], totalCount: 0 };
   let rootSequence = 124;
   let commandHandler;
@@ -257,7 +258,7 @@ function controllerHarness() {
     },
   };
   const context = createContext({
-    assert, Error, createHash, randomUUID, performance, parseConfig, normalizeSlackUserId,
+    assert, Error, createHash, randomUUID, performance, parseConfig, normalizeSlackUserId, parseSlackTaskReply,
     designerIssuePrompt, designerSessionKey, isCurrentDesignerProposal, isDesignerButtonAuthorized,
     parseDesignerButton, parseDesignerCommand, parseDesignerProposal, parseSlackCommandChannel, parseSlackThreadRoute,
     postDesignerProposal: async (_channel, _thread, id, body) => { slackReplies.push({ kind: "proposal", id, body }); },
@@ -307,6 +308,7 @@ function controllerHarness() {
       if (method === "agent") {
         assert.equal(typeof params.idempotencyKey, "string", "Designer turns require an idempotency key");
         assert.match(params.idempotencyKey, /^designer:[0-9a-f-]{36}:/);
+        if (turnGate) await turnGate;
         return { ok: true };
       }
       if (method === "agent-crew.designer.retry-start") return { retried: true };
@@ -391,6 +393,7 @@ function controllerHarness() {
     setSearchResults(value) { searchResults = value; },
     failRead(error) { readFailure = error; },
     failUpdate(error) { updateFailure = error; },
+    setTurnGate(value) { turnGate = value; },
   };
 }
 
@@ -545,6 +548,23 @@ assert.equal(actionReply.handled, true);
 assert.equal(controller.updateCalls.length, 0, "Continue discussion must not mutate GitHub");
 assert.equal(controller.retained().proposal, undefined);
 assert.equal(controller.gatewayCalls.filter(call => call.method === "agent").length, 1);
+
+controller.reset();
+let releaseTurn;
+controller.setTurnGate(new Promise((resolve) => { releaseTurn = resolve; }));
+const replyEvent = { channel: "slack", senderId: "U123", messageId: "125.001", content: "Please revise this proposal" };
+const replyContext = { channelId: "slack", accountId: "default", senderId: "U123", messageId: "125.001",
+  sessionKey: "agent:designer:slack:channel:C123:thread:123.456" };
+const revision = controller.hooks.get("before_dispatch")(replyEvent, replyContext);
+while (!controller.gatewayCalls.some((call) => call.method === "agent")) await new Promise((resolve) => setTimeout(resolve, 0));
+assert.equal(controller.retained().proposal, undefined, "A human revision invalidates the old proposal before the turn");
+await controller.action("confirm");
+assert.equal(controller.updateCalls.length, 0, "Confirmation cannot race a revision in progress");
+releaseTurn();
+await revision;
+controller.setTurnGate(undefined);
+await controller.action("confirm");
+assert.equal(controller.updateCalls.length, 0, "The old proposal stays invalid after the revision");
 
 controller.reset();
 const proposalBase = binding();
