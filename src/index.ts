@@ -2438,7 +2438,6 @@ export default definePluginEntry({
       if (!codingSetting && !designerSetting) return;
 
       if (route && designerSetting && route.channelId === designerSetting.channelId && route.threadTs) {
-        if (route.agentId !== designerSetting.agentId) return { handled: true };
         const threadKey = designerThreadKey(route.channelId, route.threadTs);
         let releaseDesignerClaim = false;
         try {
@@ -2449,6 +2448,7 @@ export default definePluginEntry({
           releaseDesignerClaim = true;
           const binding = await readDesignerThread(route.channelId, route.threadTs);
           if (binding) {
+            if (route.agentId !== designerSetting.agentId) return { handled: true };
             if (!event || typeof event !== "object" || typeof event.content !== "string" ||
                 !designerSetting.userIds.includes(normalizeSlackUserId(context.senderId) ?? "")) {
               return { handled: true };
@@ -2633,7 +2633,8 @@ export default definePluginEntry({
           route.channelId !== codingSetting?.channelId) {
         return { handled: true, text: "Start issue clarification with /grill <issue-number> or /grill search <query>." };
       }
-      if (!codingSetting || !route || route.channelId !== codingSetting.channelId) return { handled: true };
+      if (!codingSetting || !route || route.channelId !== codingSetting.channelId ||
+          (route.agentId !== "main" && route.agentId !== codingSetting.agentId)) return { handled: true };
       // This installation owns Slack task input. Never fall through to an ordinary model turn.
       let releaseClaim: (() => void) | undefined;
       try {
@@ -2662,7 +2663,9 @@ export default definePluginEntry({
           if (entries.length !== 1 || !isRecord(entries[0]) || !isJob(entries[0].value)) throw new Error("Unknown task binding");
           const job = entries[0].value;
           if (job.slackThread?.channelId === reply.channelId && job.slackThread.threadTs === reply.threadTs) {
-            if (job.sessionKey !== row.sessionKey || job.sessionKey !== issueSessionKey(job) || job.repository !== config.github?.repository) throw new Error("Task identity changed");
+            if (job.slackThread.agentId !== codingSetting.agentId ||
+                job.sessionKey !== row.sessionKey || job.sessionKey !== issueSessionKey(job) ||
+                job.repository !== config.github?.repository) throw new Error("Task identity changed");
             matches.push(job);
           }
         }

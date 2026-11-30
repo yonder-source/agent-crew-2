@@ -268,7 +268,9 @@ function harness(initialSession = null, appMode = false, slackDraft = {},
   });
   runInContext(source, context);
   context.entry.register({
-    runtime: { state: { openKeyedStoreV2: () => ({ lookup: async () => draftAvailable ? setupDraft : undefined }) } },
+    runtime: { state: { openKeyedStoreV2: (options) => options.namespace === "setup-draft"
+      ? { lookup: async () => draftAvailable ? setupDraft : undefined }
+      : { lookup: async () => undefined } } },
     session: { state: { registerSessionExtension() {} } },
     registerTool: (tool) => registeredTools.set(tool.name, tool),
     registerGatewayMethod: (name, handler, options) => methods.set(name, { handler, options }),
@@ -1051,6 +1053,34 @@ assert.equal(inbound.calls.filter(call => call.method === "tools.invoke" &&
   call.params.args.pipeline === "workflows/coding-issue.lobster").length, 1,
 "Slack event redelivery must not repeat execution");
 
+const sharedSlackConfig = {
+  coding: { agentId: "coding", channelId: "C123", userIds: ["U123"] },
+  designer: { agentId: "designer", channelId: "C123", userIds: ["U123"] },
+};
+for (const agentId of ["main", "coding"]) {
+  const shared = harness(structuredClone(slackWait.session()), false, {}, sharedSlackConfig);
+  shared.setInventory({ sessions: [{ key: slackWaited.value.job.sessionKey, hasActiveRun: false }] });
+  shared.holdRun();
+  const sharedContext = { ...slackContext,
+    sessionKey: `agent:${agentId}:slack:channel:C123:thread:100.000001` };
+  const sharedClaim = await shared.inbound(slackEvent, sharedContext);
+  assert.equal(sharedClaim.handled, true);
+  assert.equal(shared.session().pluginExtensions[0].value.status, "starting",
+    `${agentId} owns valid coding ingress even when Designer shares the channel`);
+  shared.releaseRun();
+  await new Promise(resolve => setTimeout(resolve, 0));
+}
+
+for (const agentId of ["designer", "other-coding"]) {
+  const denied = harness(structuredClone(slackWait.session()), false, {}, sharedSlackConfig);
+  denied.setInventory({ sessions: [{ key: slackWaited.value.job.sessionKey, hasActiveRun: false }] });
+  const deniedContext = { ...slackContext,
+    sessionKey: `agent:${agentId}:slack:channel:C123:thread:100.000001` };
+  assert.equal((await denied.inbound(slackEvent, deniedContext)).handled, true);
+  assert.equal(denied.calls.some(call => call.method === "tools.invoke"), false,
+    `${agentId} cannot enter a coding thread through the shared Designer channel`);
+}
+
 for (const [event, context] of [
   [{ ...slackEvent, senderId: "U999" }, { ...slackContext, senderId: "U999" }],
   [slackEvent, { ...slackContext, accountId: "other" }],
@@ -1061,6 +1091,19 @@ for (const [event, context] of [
   denied.setInventory({ sessions: [{ key: slackWaited.value.job.sessionKey, hasActiveRun: false }] });
   assert.equal((await denied.inbound(event, context)).handled, true);
   assert.equal(denied.calls.some(call => call.method === "tools.invoke"), false);
+}
+
+for (const agentId of ["designer", "other-coding"]) {
+  const changedBinding = structuredClone(slackWait.session());
+  changedBinding.pluginExtensions[0].value.slackThread.agentId = agentId;
+  const denied = harness(changedBinding, false, {}, slackConfig);
+  denied.setInventory({ sessions: [{ key: slackWaited.value.job.sessionKey, hasActiveRun: false }] });
+  const before = JSON.stringify(denied.session().pluginExtensions[0].value);
+  assert.equal((await denied.inbound(slackEvent, slackContext)).handled, true);
+  assert.equal(denied.calls.some(call => call.method === "tools.invoke"), false,
+    "A retained task bound to another agent cannot resume coding.");
+  assert.equal(JSON.stringify(denied.session().pluginExtensions[0].value), before,
+    "A mismatched retained agent cannot persist accepted-reply state.");
 }
 
 const offlineReply = harness(structuredClone(slackWait.session()), false, {}, slackConfig);
