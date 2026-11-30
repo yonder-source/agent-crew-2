@@ -18,10 +18,11 @@ const hasControlCharacters = (value: string): boolean => {
 };
 
 export function parseDesignerCommand(value: string): DesignerCommand {
-  const input = value.trim();
-  if (input.length > 1_000 || hasControlCharacters(input)) {
+  const rawInput = value.trim();
+  if (rawInput.length > 1_000 || hasControlCharacters(rawInput)) {
     throw new Error("Use /grill <issue-number> or /grill search <query>.");
   }
+  const input = rawInput.replace(/^\/grill(?:\s+|$)/i, "").trim();
   if (/^status$/i.test(input)) return { kind: "status" };
   const resume = /^resume\s+([\s\S]+)$/i.exec(input);
   const inspectionNote = resume?.[1]?.trim();
@@ -37,7 +38,7 @@ export function parseDesignerCommand(value: string): DesignerCommand {
   const search = /^search(?:\s+([\s\S]+))?$/i.exec(input);
   const query = search?.[1]?.trim();
   if (search && query && query.length <= 512) return { kind: "search", query };
-  throw new Error("Use /grill <issue-number> or /grill search <query>; send status or resume <inspection-note> in a bound thread.");
+  throw new Error("Use /grill <issue-number> or /grill search <query>; in a bound thread use /grill status or /grill resume <inspection-note>.");
 }
 
 export function parseDesignerButton(value: unknown): DesignerButtonAction | undefined {

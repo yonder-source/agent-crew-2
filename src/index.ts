@@ -2452,30 +2452,32 @@ export default definePluginEntry({
               return { handled: true, text: "This Designer thread requires operator inspection." };
             }
             const text = reply.text.trim();
-            if (/^status$/i.test(text)) {
-              if (binding.startedBy !== reply.userId && !designerSetting.operatorUserIds?.includes(reply.userId)) {
-                return { handled: true, text: "No Designer thread binding was found for this request." };
+            if (/^\/grill(?:\s|$)/i.test(text)) {
+              let command;
+              try { command = parseDesignerCommand(text); } catch {
+                return { handled: true, text: "In a bound Designer thread, use /grill status or /grill resume <inspection-note>." };
               }
-              const issueUrl = `https://github.com/${binding.repository}/issues/${String(binding.issueNumber)}`;
-              const state = binding.status === "needs-inspection"
-                ? "Needs operator inspection. Do not resend or restart blindly. A configured operator may send resume with an inspection note; the original Designer session must be absent."
-                : binding.status === "writing" ? "Writing the approved issue body; verify GitHub if the result is unclear."
-                  : binding.status === "confirmed" ? "Issue body update was confirmed. Apply the ready-for-agent label separately if appropriate."
-                    : binding.proposal ? "Active; a proposal is awaiting your decision in this thread."
-                      : "Active; continue the requirements discussion in this thread.";
-              const inspection = binding.status === "needs-inspection" && binding.inspectionNote
-                ? ` Inspection note: ${binding.inspectionNote}` : "";
-              return { handled: true, text: `Designer status: ${binding.status}. <${issueUrl}|${binding.repository}#${String(binding.issueNumber)}>. ${state}${inspection}` };
-            }
-            if (/^resume(?:\s|$)/i.test(text)) {
+              if (command.kind === "status") {
+                if (binding.startedBy !== reply.userId && !designerSetting.operatorUserIds?.includes(reply.userId)) {
+                  return { handled: true, text: "No Designer thread binding was found for this request." };
+                }
+                const issueUrl = `https://github.com/${binding.repository}/issues/${String(binding.issueNumber)}`;
+                const state = binding.status === "needs-inspection"
+                  ? "Needs operator inspection. Do not resend or restart blindly. A configured operator may send /grill resume <inspection-note>; the original Designer session must be absent."
+                  : binding.status === "writing" ? "Writing the approved issue body; verify GitHub if the result is unclear."
+                    : binding.status === "confirmed" ? "Issue body update was confirmed. Apply the ready-for-agent label separately if appropriate."
+                      : binding.proposal ? "Active; a proposal is awaiting your decision in this thread."
+                        : "Active; continue the requirements discussion in this thread.";
+                const inspection = binding.status === "needs-inspection" && binding.inspectionNote
+                  ? ` Inspection note: ${binding.inspectionNote}` : "";
+                return { handled: true, text: `Designer status: ${binding.status}. <${issueUrl}|${binding.repository}#${String(binding.issueNumber)}>. ${state}${inspection}` };
+              }
+              if (command.kind !== "resume") {
+                return { handled: true, text: "In a bound Designer thread, use /grill status or /grill resume <inspection-note>." };
+              }
               if (!designerSetting.operatorUserIds?.includes(reply.userId)) {
                 return { handled: true, text: "Only configured Designer operators can retry an inspected thread." };
               }
-              let command;
-              try { command = parseDesignerCommand(text); } catch {
-                return { handled: true, text: "Send resume followed by an inspection note of at least 20 characters." };
-              }
-              if (command.kind !== "resume") return { handled: true };
               claimedDesignerThreads.delete(threadKey);
               releaseDesignerClaim = false;
               try {

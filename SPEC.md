@@ -120,7 +120,7 @@ calls and results; operator preview inventory alone does not establish access.
 WBS4.5 provides basic Slack Socket Mode setup and coding-task interaction.
 Configure separate coding and designer agents, Slack channel IDs and authorized
 Slack user IDs. Designer issue grilling follows [WBS6.5](docs/restart/wbs6.5.md),
-including thread-scoped `status` message for its authorized starter. A
+including thread-scoped `/grill status` message for its authorized starter. A
 `needs-inspection` status explains that the prior turn must not be replayed and
 includes the recorded inspection note when available.
 Store Slack credentials
@@ -299,14 +299,15 @@ inspection note, a `needs-inspection` binding without a proposal, the configured
 channel/repository/agent, healthy Slack and Designer policy, and an unchanged
 issue body before reactivating the binding and dispatching a new uniquely keyed
 turn. Failed retries return the binding to `needs-inspection`.
-Expose a read-only `status` command in the bound Slack thread to its
-authorized starter or configured Designer operator. Report the bound issue,
-state and inspection note; for `needs-inspection`, say not to resend or restart
-the prior turn.
+Expose `/grill status` as a read-only command in the bound Slack thread to its
+authorized starter or configured Designer operator. In threads, these are
+ordinary messages whose text starts with `/grill`; plain `status` is not a
+control command. Report the bound issue, state and inspection note; for
+`needs-inspection`, say not to resend or restart the prior turn.
 
 Configure retry operators separately in `slack.designer.operatorUserIds`; an
 operator must also remain in the authorized Designer user list. From the bound
-thread, `resume <inspection-note>` requires at least 20 characters. The
+thread, `/grill resume <inspection-note>` requires at least 20 characters. The
 Controller rechecks operator identity, thread state, unchanged issue body, Slack
 connection and Designer policy before retrying. The Controller also requires
 the original Designer session to be absent before retrying; an existing or

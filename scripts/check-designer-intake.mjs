@@ -29,7 +29,11 @@ const jsonResponse = (value) => new Response(JSON.stringify(value), {
 
 assert.deepEqual(parseDesignerCommand(" 42 "), { kind: "issue", issueNumber: 42 });
 assert.deepEqual(parseDesignerCommand("status"), { kind: "status" });
+assert.deepEqual(parseDesignerCommand("/grill status"), { kind: "status" });
 assert.deepEqual(parseDesignerCommand("resume Gateway logs confirm the prior request failed before dispatch."), {
+  kind: "resume", inspectionNote: "Gateway logs confirm the prior request failed before dispatch.",
+});
+assert.deepEqual(parseDesignerCommand("/grill resume Gateway logs confirm the prior request failed before dispatch."), {
   kind: "resume", inspectionNote: "Gateway logs confirm the prior request failed before dispatch.",
 });
 assert.throws(() => parseDesignerCommand("resume retry"), /\/grill/);
@@ -426,17 +430,20 @@ const threadMessage = (text, userId = "U123") => statusController.hooks.get("bef
   { channelId: "slack", accountId: "default", senderId: userId, messageId: "125.001",
     sessionKey: "agent:designer:slack:channel:C123:thread:123.456" },
 );
-const statusReply = await threadMessage("status", "u123");
+const plainStatusReply = await threadMessage("status", "u123");
+assert.match(plainStatusReply.text, /requires operator inspection/);
+assert.doesNotMatch(plainStatusReply.text, /Designer status:/);
+const statusReply = await threadMessage("/grill status", "u123");
 assert.match(statusReply.text, /needs-inspection/);
 assert.match(statusReply.text, /Prior call was rejected before dispatch/);
 assert.equal(statusController.gatewayCalls.some(({ method }) => method === "agent"), false);
-const resumeReply = await threadMessage("resume Gateway logs confirm the previous request failed before dispatch and no model turn started.");
+const resumeReply = await threadMessage("/grill resume Gateway logs confirm the previous request failed before dispatch and no model turn started.");
 assert.match(resumeReply.text, /retried in this thread/);
 assert.equal(statusController.gatewayCalls.at(-1).method, "agent-crew.designer.retry-start");
-const ordinaryResume = await threadMessage("resume Gateway logs confirm the previous request failed before dispatch and no model turn started.", "U999");
+const ordinaryResume = await threadMessage("/grill resume Gateway logs confirm the previous request failed before dispatch and no model turn started.", "U999");
 assert.equal(ordinaryResume.handled, true);
 assert.equal(statusController.gatewayCalls.filter(({ method }) => method === "agent-crew.designer.retry-start").length, 1);
-assert.match((await threadMessage("resume too short")).text, /at least 20 characters/);
+assert.match((await threadMessage("/grill resume too short")).text, /resume <inspection-note>/);
 const slashStatus = await statusController.command("status");
 assert.match(slashStatus.text, /message in the bound Designer thread/);
 // Replay the pinned runtime's actual before_dispatch projection, rather than
