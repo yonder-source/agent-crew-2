@@ -55,6 +55,7 @@ const resolveSource = (source, importer) => {
   }
   return canonicalPath(target);
 };
+const gatewayRuntimePath = canonicalPath(fileURLToPath(import.meta.resolve("openclaw/plugin-sdk/gateway-runtime")));
 const sessionBoundary = {
   meta: { type: "problem", schema: [], messages: {
     boundary: "Use createRuntimeGatewayClient's supported operations; import the canonical {{module}} only from its owner.",
@@ -64,13 +65,13 @@ const sessionBoundary = {
     const importer = canonicalPath(context.filename);
     const checkImport = (node) => {
       const source = node.source.value;
-      if (source === "openclaw/plugin-sdk/gateway-runtime") {
+      const target = resolveSource(source, context.filename);
+      if (source === "openclaw/plugin-sdk/gateway-runtime" || target === gatewayRuntimePath) {
         if (importer !== sourcePath("gateway-transport.ts") || node.type !== "ImportDeclaration") {
           context.report({ node, messageId: "boundary", data: { module: source } });
         }
         return;
       }
-      const target = resolveSource(source, context.filename);
       const basename = source.split("/").at(-1)?.replace(/\.[cm]?[jt]s$/, "");
       const entry = sessionModules.get(basename) ?? [...sessionModules.values()].find((item) => item.path === target);
       if (!entry) return;

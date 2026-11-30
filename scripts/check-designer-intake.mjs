@@ -145,10 +145,10 @@ assert.equal(parseSlackCommandChannel("slack:channel:C123"), "C123");
 assert.equal(parseSlackCommandChannel("slack:channel:c123"), "C123");
 assert.equal(parseSlackCommandChannel("slack:channel:C123:user:U123"), undefined);
 assert.deepEqual(parseSlackThreadRoute("agent:designer:slack:channel:C123:thread:123.456"), {
-  channelId: "C123", threadTs: "123.456",
+  agentId: "designer", channelId: "C123", threadTs: "123.456",
 });
 assert.deepEqual(parseSlackThreadRoute("agent:designer:slack:channel:c123:thread:123.456"), {
-  channelId: "C123", threadTs: "123.456",
+  agentId: "designer", channelId: "C123", threadTs: "123.456",
 });
 assert.equal(parseSlackThreadRoute("agent:designer:slack:channel:C123:thread:bad"), undefined);
 
@@ -926,6 +926,18 @@ const proposalContext = {
   channelId: "slack",
   sessionKey: "agent:designer:slack:channel:C123:thread:123.456",
 };
+for (const agentId of ["coding", "other-designer"]) {
+  const wrongContext = { ...proposalContext, sessionKey: `agent:${agentId}:slack:channel:C123:thread:123.456` };
+  const before = JSON.stringify(controller.retained());
+  const callCount = controller.gatewayCalls.length;
+  assert.equal(await proposalHook({ content: `<agent-crew-proposal>\nWrong agent\n</agent-crew-proposal>` }, wrongContext), undefined);
+  assert.equal((await controller.hooks.get("before_dispatch")({ ...replyEvent, content: "/grill restart" },
+    { ...replyContext, sessionKey: wrongContext.sessionKey })).handled, true);
+  assert.equal((await controller.hooks.get("before_dispatch")(replyEvent,
+    { ...replyContext, sessionKey: wrongContext.sessionKey })).handled, true);
+  assert.equal(controller.gatewayCalls.length, callCount, "Other agents cannot dispatch a Designer turn");
+  assert.equal(JSON.stringify(controller.retained()), before, "Other agents cannot change a Designer thread");
+}
 const firstProposal = await proposalHook({
   content: `<agent-crew-proposal>\nFirst body\n</agent-crew-proposal>`,
 }, proposalContext);

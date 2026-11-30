@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { tmpdir } from "node:os";
+import { fileURLToPath } from "node:url";
 import { ESLint } from "eslint";
 
 const eslint = new ESLint();
@@ -164,6 +165,19 @@ try {
   ]) check("session-boundary.mjs", code, ["architecture/session-boundary"]);
   check("session-boundary.mjs", 'import { parseSlackSessionRoute as route } from "../slack-session.js"; console.log(route);', []);
   check("session-strings.mjs", 'console.log(":slack:" + "channel:");', []);
+  const rawRuntime = fileURLToPath(import.meta.resolve("openclaw/plugin-sdk/gateway-runtime"));
+  const rawAlias = join(directory, "runtime-alias.mjs");
+  symlinkSync(rawRuntime, rawAlias);
+  for (const source of [
+    `./${relative(directory, rawRuntime).replaceAll("\\", "/")}`,
+    rawRuntime,
+    new URL(`file://${rawRuntime}`).href,
+    "./runtime-alias.mjs",
+  ]) {
+    check("deep-runtime.mjs", `import { callGatewayFromCli } from ${JSON.stringify(source)}; console.log(callGatewayFromCli);`,
+      ["architecture/session-boundary"]);
+    check("deep-runtime-export.mjs", `export * from ${JSON.stringify(source)};`, ["architecture/session-boundary"]);
+  }
   const shadowModule = join(directory, "gateway-client.mjs");
   writeFileSync(shadowModule, "export const createGatewayClient = () => ({});");
   const shadowImport = `./${relative(join(root, "src"), shadowModule).replaceAll("\\", "/")}`;

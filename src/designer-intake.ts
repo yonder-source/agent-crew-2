@@ -4,7 +4,7 @@ import type { GitHubIssue } from "./github-issues.js";
 
 export type DesignerCommand = { kind: "issue"; issueNumber: number } | { kind: "search"; query: string } |
   { kind: "status" } | { kind: "resume"; inspectionNote: string } | { kind: "restart" };
-export type SlackThreadRoute = { channelId: string; threadTs?: string };
+export type SlackThreadRoute = { agentId: string; channelId: string; threadTs?: string };
 export type DesignerButtonAction =
   | { kind: "start"; issueNumber: number }
   | { kind: "confirm" | "continue"; proposalId: string };
@@ -81,9 +81,7 @@ export function parseSlackCommandChannel(value: unknown): string | undefined {
 }
 
 export function parseSlackThreadRoute(value: unknown): SlackThreadRoute | undefined {
-  const route = parseSlackSessionRoute(value);
-  if (!route) return undefined;
-  return { channelId: route.channelId, ...(route.threadTs === undefined ? {} : { threadTs: route.threadTs }) };
+  return parseSlackSessionRoute(value);
 }
 
 export function designerIssuePrompt(issue: GitHubIssue, repositoryGuidance: string): string {

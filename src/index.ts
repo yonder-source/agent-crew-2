@@ -1806,7 +1806,8 @@ export default definePluginEntry({
       if (context.channelId !== "slack" || typeof context.sessionKey !== "string" ||
           !isRecord(event) || typeof event.content !== "string") return;
       const route = parseSlackThreadRoute(context.sessionKey);
-      if (!route?.threadTs || route.channelId !== config.slack?.designer?.channelId) return;
+      if (!route?.threadTs || route.channelId !== config.slack?.designer?.channelId ||
+          route.agentId !== config.slack.designer.agentId) return;
       const proposalBody = parseDesignerProposal(event.content);
       if (proposalBody === undefined) return;
       const binding = await readDesignerThread(route.channelId, route.threadTs);
@@ -2437,6 +2438,7 @@ export default definePluginEntry({
       if (!codingSetting && !designerSetting) return;
 
       if (route && designerSetting && route.channelId === designerSetting.channelId && route.threadTs) {
+        if (route.agentId !== designerSetting.agentId) return { handled: true };
         const threadKey = designerThreadKey(route.channelId, route.threadTs);
         let releaseDesignerClaim = false;
         try {
