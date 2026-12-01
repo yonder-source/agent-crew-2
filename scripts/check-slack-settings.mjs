@@ -4,9 +4,10 @@ import { parseConfig, parseSlackSettings } from "../src/config.mjs";
 import { connectionConfig } from "../dist/setup-config.js";
 
 const draft = { codingAgentId: "coding", designerAgentId: "designer", codingChannelId: "C123",
-  designerChannelId: "G456", codingUserIds: "U2, U1 U2", designerUserIds: "U1" };
+  designerChannelId: "G456", codingUserIds: "U2, U1 U2", designerUserIds: "U1", designerOperatorUserIds: "U1" };
 const settings = draftSlackSettings(draft);
 assert.deepEqual(settings.coding.userIds, ["U1", "U2"]);
+assert.deepEqual(settings.designer.operatorUserIds, ["U1"]);
 assert.deepEqual(parseConfig({ environment: "test", slack: settings }).slack, settings);
 for (const field of ["codingChannelId", "codingUserIds", "designerAgentId"]) {
   assert.throws(() => draftSlackSettings({ ...draft, [field]: "" }));
