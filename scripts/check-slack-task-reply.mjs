@@ -33,3 +33,6 @@ console.log("Slack task reply identity, authorization, replay and reconnect fixt
 
 assert.equal(parseSlackTaskReply(event, { ...context, sessionKey: context.sessionKey.toLowerCase() }).channelId, "C123",
   "The pinned runtime canonicalizes Slack session keys to lowercase");
+
+assert.equal(parseSlackTaskReply(event, { ...context, senderId: "u123" }).userId, "U123");
+assert.equal(parseSlackTaskReply({ ...event, senderId: "u123" }, context).userId, "U123");

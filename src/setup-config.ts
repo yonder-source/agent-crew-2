@@ -18,9 +18,27 @@ export function connectionConfig(snapshot: unknown, connection: {
   const entry = entries["agent-crew"];
   if (!record(entry) || !record(entry.config)) throw new Error("Agent Crew configuration is unavailable.");
   const current = entry.config;
+  const channelIds = [...new Set([connection.slack?.coding?.channelId, connection.slack?.designer?.channelId]
+    .filter((channelId): channelId is string => typeof channelId === "string"))];
+  const usersByChannel = Object.fromEntries(channelIds.map((channelId) => [channelId, [...new Set([
+    ...(connection.slack?.coding?.channelId === channelId ? connection.slack.coding.userIds : []),
+    ...(connection.slack?.designer?.channelId === channelId ? connection.slack.designer.userIds : []),
+  ])]]));
+  const channels = record(snapshot.config.channels) ? snapshot.config.channels : {};
+  const slack = record(channels.slack) ? channels.slack : {};
+  const slackChannels = record(slack.channels) ? slack.channels : {};
+  const existingSlackChannelConfig = Object.fromEntries(channelIds.map((channelId) => {
+    const previous = slackChannels[channelId];
+    const existing = record(previous) ? previous : {};
+    return [channelId, { ...existing, users: usersByChannel[channelId], requireMention: false }];
+  }));
   return {
     baseHash: snapshot.hash,
-    raw: JSON.stringify({ ...snapshot.config, plugins: { ...plugins, entries: { ...entries,
+    raw: JSON.stringify({ ...snapshot.config,
+      ...(channelIds.length > 0 ? { channels: { ...channels, slack: { ...slack, enabled: true, mode: "socket", groupPolicy: "allowlist",
+        commands: { ...(record(slack.commands) ? slack.commands : {}), native: connection.slack?.designer !== undefined },
+        channels: { ...slackChannels, ...existingSlackChannelConfig } } } } : {}),
+      plugins: { ...plugins, entries: { ...entries,
       "agent-crew": { ...entry, config: { ...current,
         ...(connection.slack === undefined ? {} : { slack: connection.slack }),
         github: { ...(record(current.github) ? current.github : {}), repository: connection.repository,

@@ -3,11 +3,11 @@ import { SLACK_SECRET_PATHS } from "./slack-credentials.js";
 import type { ConnectionCheck } from "./repository-validation.js";
 
 export type SlackSettings = Partial<Record<"coding" | "designer", {
-  agentId: string; channelId: string; userIds: string[];
+  agentId: string; channelId: string; userIds: string[]; operatorUserIds?: string[];
 }>>;
 
 type SlackDraft = Record<"codingAgentId" | "designerAgentId" | "codingChannelId" |
-  "designerChannelId" | "codingUserIds" | "designerUserIds", string>;
+  "designerChannelId" | "codingUserIds" | "designerUserIds" | "designerOperatorUserIds", string>;
 
 export function draftSlackSettings(draft: SlackDraft): SlackSettings {
   const settings: SlackSettings = {};
@@ -16,7 +16,8 @@ export function draftSlackSettings(draft: SlackDraft): SlackSettings {
     const users = draft[`${role}UserIds`].trim();
     if (!channelId && !users) continue;
     settings[role] = { agentId: draft[`${role}AgentId`].trim(), channelId,
-      userIds: users.split(/[\s,]+/).filter(Boolean) };
+      userIds: users.split(/[\s,]+/).filter(Boolean),
+      ...(role === "designer" ? { operatorUserIds: draft.designerOperatorUserIds.trim().split(/[\s,]+/).filter(Boolean) } : {}) };
   }
   return parseSlackSettings(settings);
 }

@@ -4,9 +4,10 @@ import { parseConfig, parseSlackSettings } from "../src/config.mjs";
 import { connectionConfig } from "../dist/setup-config.js";
 
 const draft = { codingAgentId: "coding", designerAgentId: "designer", codingChannelId: "C123",
-  designerChannelId: "G456", codingUserIds: "U2, U1 U2", designerUserIds: "U1" };
+  designerChannelId: "G456", codingUserIds: "U2, U1 U2", designerUserIds: "U1", designerOperatorUserIds: "U1" };
 const settings = draftSlackSettings(draft);
 assert.deepEqual(settings.coding.userIds, ["U1", "U2"]);
+assert.deepEqual(settings.designer.operatorUserIds, ["U1"]);
 assert.deepEqual(parseConfig({ environment: "test", slack: settings }).slack, settings);
 for (const field of ["codingChannelId", "codingUserIds", "designerAgentId"]) {
   assert.throws(() => draftSlackSettings({ ...draft, [field]: "" }));
@@ -51,5 +52,10 @@ const replacement = connectionConfig(snapshot, { repository: "owner/repo", appId
 const config = JSON.parse(replacement.raw);
 assert.deepEqual(config.plugins.entries["agent-crew"].config.slack, settings);
 assert.equal(config.plugins.entries["agent-crew"].config.github.pollIntervalMs, 30_000);
-assert.equal(config.channels.slack.groupPolicy, "disabled");
+assert.equal(config.channels.slack.enabled, true);
+assert.equal(config.channels.slack.mode, "socket");
+assert.equal(config.channels.slack.groupPolicy, "allowlist");
+assert.equal(config.channels.slack.commands.native, true);
+assert.deepEqual(config.channels.slack.channels.C123.users, ["U1", "U2"]);
+assert.deepEqual(config.channels.slack.channels.G456.users, ["U1"]);
 console.log("Slack settings validation and persistence checks passed.");

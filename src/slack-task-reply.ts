@@ -1,20 +1,26 @@
+import { parseSlackSessionRoute } from "./slack-session.js";
 import type { SlackTaskThread } from "./slack-task-thread.js";
 
 export type SlackTaskReply = { channelId: string; threadTs: string; messageTs: string; userId: string; text: string };
 const record = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 const timestamp = (value: unknown): value is string => typeof value === "string" && /^\d{1,20}\.\d{1,9}$/.test(value);
 
+export function normalizeSlackUserId(value: unknown): string | undefined {
+  return typeof value === "string" && /^[UW][A-Z0-9]+$/i.test(value) ? value.toUpperCase() : undefined;
+}
+
 // Identity comes only from the host's authenticated channel context, never message text.
 export function parseSlackTaskReply(event: unknown, context: unknown): SlackTaskReply | undefined {
+  const userId = record(context) ? normalizeSlackUserId(context.senderId) : undefined;
   if (!record(event) || !record(context) || event.channel !== "slack" || context.channelId !== "slack" ||
       context.accountId !== "default" || typeof context.sessionKey !== "string" ||
-      typeof context.senderId !== "string" || !/^[UW][A-Z0-9]+$/.test(context.senderId) ||
-      event.senderId !== context.senderId || event.messageId !== context.messageId || !timestamp(context.messageId) ||
+      !userId ||
+      normalizeSlackUserId(event.senderId) !== userId || event.messageId !== context.messageId || !timestamp(context.messageId) ||
       typeof event.content !== "string" || !event.content.trim() || event.content.length > 16_000) return undefined;
-  const match = /^agent:[a-z][a-z0-9_-]*:slack:channel:([cCgG][A-Za-z0-9]+):thread:(\d{1,20}\.\d{1,9})$/.exec(context.sessionKey);
-  if (!match?.[1] || !match[2]) return undefined;
-  return { channelId: match[1].toUpperCase(), threadTs: match[2], messageTs: context.messageId,
-    userId: context.senderId, text: event.content };
+  const route = parseSlackSessionRoute(context.sessionKey);
+  if (!route?.threadTs) return undefined;
+  return { channelId: route.channelId, threadTs: route.threadTs, messageTs: context.messageId,
+    userId, text: event.content };
 }
 
 const at = (value: string): bigint => {

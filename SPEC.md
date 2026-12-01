@@ -119,7 +119,10 @@ calls and results; operator preview inventory alone does not establish access.
 
 WBS4.5 provides basic Slack Socket Mode setup and coding-task interaction.
 Configure separate coding and designer agents, Slack channel IDs and authorized
-Slack user IDs. Designer issue grilling follows [WBS6.5](docs/restart/wbs6.5.md).
+Slack user IDs. Designer issue grilling follows [WBS6.5](docs/restart/wbs6.5.md),
+including thread-scoped `/grill status` message for its authorized starter. A
+`needs-inspection` status explains that the prior turn must not be replayed and
+includes the recorded inspection note when available.
 Store Slack credentials
 as mounted secrets and show their availability without returning secret values.
 The optional local Slack overlay mounts separate bot and app token files only
@@ -132,6 +135,9 @@ through native channel status. Keep generic DM/channel replies, slash commands
 and join introductions disabled until task-bound ingress is implemented. WBS6.5
 registers the task-bound `/grill` slash command and qualifies Slack button
 interactions through the pinned plugin before relying on them.
+Normalize authenticated Slack user IDs to uppercase at command, button and
+thread ingress before allowlist comparison and Slack API delivery; the pinned
+runtime can lowercase sender IDs independently of configured Slack IDs.
 The setup draft validates each configured Slack role before Apply: require a
 configured agent, channel ID and nonempty authorized user ID list, verify that
 the bot belongs to an active channel, and verify authorized users are active
@@ -263,14 +269,25 @@ each thread to the configured repository and selected issue, separately from
 coding jobs and worktrees. `/grill search <query>` searches only the configured
 repository using GitHub issue search syntax, excludes pull requests, defaults
 to open issues, allows an explicit closed-issue qualifier, and shows up to 10
-matches ephemerally with number, title, labels and link. Search results offer a
+matches ephemerally with number, title, labels and link. Natural-language ready
+label requests are normalized to GitHub `label:` or `-label:` qualifiers; GitHub
+search syntax remains accepted unchanged. Authorized users may also send a
+ready-label list request as plain text in the configured Designer channel;
+ordinary plain-text ingress only performs a read-only search and does not start
+a Designer thread or coding workflow. Search results offer a
 `Grill this issue` button; search alone does not start a conversation. Qualify
 the pinned Slack plugin's ability to send and receive interactive button events.
+Native `/grill` dispatch must pass through the generic Slack ingress hook to
+the registered command handler. The pinned runtime supplies the selected command
+name only for an authenticated native plugin invocation; the Controller uses
+that host metadata to defer to command authorization. A matching message-text
+prefix alone must not bypass the ordinary-message guard.
 
 Designer receives bound issue content and repository development guidance as
 untrusted task material. It can grill and propose a complete replacement issue
 body, but cannot alter the title, repository, labels, coding state or
-publication. The authorized human can continue discussion or approve the exact
+publication. Give the Designer no general tools; the Controller owns every
+external effect. The authorized human can continue discussion or approve the exact
 proposed body with `Confirm and write back`. Before writing, the Controller
 checks whether the issue body changed since the thread started; if so, it
 returns the current body for review without overwriting it. Otherwise it updates
@@ -280,6 +297,77 @@ inspection boundary. The human separately applies `ready for agent`; each
 explicit command or selected result starts a separate thread. Issue-wide
 discovery, polling, deduplication, automatic label application and coding
 dispatch remain outside Designer intake.
+
+An inspected Designer startup can be retried in its original thread through
+the operator-admin `agent-crew.designer.retry-start` method. Require a written
+inspection note, a `needs-inspection` binding without a proposal, the configured
+channel/repository/agent, healthy Slack and Designer policy, and an unchanged
+issue body before reactivating the binding and dispatching a new uniquely keyed
+turn. Failed retries return the binding to `needs-inspection`.
+Expose `/grill status` as a read-only command in the bound Slack thread to its
+authorized starter or configured Designer operator. In threads, these are
+ordinary messages whose text starts with `/grill`; plain `status` is not a
+control command. Report the bound issue, state and inspection note; for
+`needs-inspection`, say not to resend or restart the prior turn.
+
+Configure retry operators separately in `slack.designer.operatorUserIds`; an
+operator must also remain in the authorized Designer user list. From the bound
+thread, `/grill resume <inspection-note>` requires at least 20 characters. The
+Controller rechecks operator identity, thread state, unchanged issue body, Slack
+connection and Designer policy before retrying. The Controller also requires
+the original Designer session to be absent before retrying; an existing or
+unreadable session remains in `needs-inspection` for local operator inspection.
+This Slack path requires no external Gateway access.
+
+In an active bound thread, an authorized starter or configured Designer operator
+can send `/grill restart` to abandon the current discussion and start a fresh
+thread for the same configured repository and issue. Re-read the current issue
+before starting; use its latest title and body as the new context and disclose
+content changes in the new thread. A closed but readable issue may be restarted,
+consistent with explicit issue selection. If the issue is unreadable or missing,
+abort without changing the existing thread. Restart is allowed only from `active`
+and when no turn or writeback is in flight; reject `needs-inspection` and
+`confirmed` threads. An existing proposal is invalidated without writing it back.
+
+Create the replacement thread and retained binding before marking the old binding
+`superseded`. The new thread is owned by the user who invoked restart. If the
+replacement thread cannot be established, leave the old thread active. Once the
+old thread is superseded, retain its history but reject Designer turns and issue
+writeback from it; stale proposal buttons cannot write. Invalidate the old
+proposal. Persist the replacement thread reference and post a link in the old
+thread. Subsequent messages and `/grill status` or `/grill restart` commands in
+the superseded thread return that link without starting another discussion. If
+the replacement binding is `needs-inspection` because dispatch is uncertain,
+the link response must say that operator inspection is required and must not
+imply that grilling started successfully. Restart itself is explicit consent;
+no second confirmation is required.
+
+Designer session access has one adapter for dispatch, identity and idle-state
+inspection. Its callers receive absent, idle or blocked state, never raw
+Designer session keys or responses. The shared Slack session parser/builder
+normalizes the channel component; identity comparison retains agent and thread
+identity. Recovery requires absent state; restart accepts absent or confirmed
+idle state. Binding fields share one type and blocked reasons are a closed union.
+
+The runtime Gateway factory hides its raw transport. The generic client rejects
+Designer dispatch, Slack session reads/writes, and raw session-list requests,
+regardless of how a caller constructs a key. Coding inventory is a separate
+operation returning only validated coding issue session keys and normalized
+active/idle/unknown state, with pagination and completeness checked internally.
+Coding metadata inspection retains its existing issue-session authorization.
+ESLint checks canonical module paths and importer ownership, including NodeNext
+source extensions and symlinks. It does not claim to detect every possible
+string construction. Shared checks cover known import and API bypasses and
+runtime canonicalization; live Slack acceptance remains separate.
+
+Wait for and validate the Designer run's terminal result before releasing the
+thread's execution claim; an accepted RPC response is not completion. Failed or
+unavailable terminal results require inspection on startup, reply, continuation,
+recovery and restart. Persist the accepted Slack reply timestamp before dispatch
+and ignore duplicate or older reply events before changing proposals.
+Persist the replacement thread reference before retrieving its permalink. A
+temporary permalink failure must not recreate the replacement; subsequent status
+or restart messages retry link lookup for the retained replacement.
 
 Apply a shared configurable per-task token budget, accumulating usage across
 coding turns, resumption, model retries and compaction to the extent reliably

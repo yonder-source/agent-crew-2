@@ -30,12 +30,34 @@ Mode integration. The Gateway's pinned Slack plugin must also be qualified for
 receiving and acknowledging button interaction events; do not treat Slack
 platform support alone as plugin qualification.
 
+When a Designer channel is applied, preserve the Slack account's existing
+settings while adding the configured coding/Designer channels to the Slack
+allowlist with their configured users. Enable native commands only when
+Designer intake is configured. Install `/grill` in the Slack App manifest and
+route its Socket Mode command events to the Gateway; App manifest registration
+is an operator step and is not performed by Apply.
+
+The repository ships
+[`slack-app-manifest.example.json`](../../infra/local-dev/openclaw/slack-app-manifest.example.json)
+with the `/grill` slash-command registration. Slack App manifest updates are
+performed by an authorized Slack App administrator. The manifest must retain
+the existing bot OAuth scopes and Socket Mode app-level token; updating a
+different app or team is unsafe. Subscribe to `message.channels` and
+`message.groups` so authorized ordinary thread replies reach the Controller.
+
+Keep the configured Designer agent's tool policy read-only with no general
+tools; the Controller supplies the bound issue and repository guidance as
+untrusted context and owns all GitHub effects. The local OpenClaw example
+denies the Designer agent all tools.
+
 Add a Controller path for these user-started requests. Derive the Slack user,
 channel and command identity from authenticated host context, then bind the
 configured repository and selected issue to a newly created Slack thread. Later
 thread messages and button actions resolve that retained binding; Designer
 input cannot choose or change the repository, issue or Slack identity. Keep
-these short-lived thread bindings separate from coding jobs and worktrees.
+ these retained thread bindings separate from coding jobs and worktrees. Retained
+ plugin state has no TTL; keep its writes free of TTL options and rely on the
+ explicit request lifecycle and operator controls for cleanup.
 
 Accept commands only from an authorized Slack user in the configured Designer
 channel. Resolve the repository from active Controller configuration; do not
@@ -45,7 +67,28 @@ the Controller before starting the Designer turn. Every explicit issue command
 starts a new independent grilling request, even when that issue has another
 grilling thread. Post a root acknowledgement in the channel and continue the
 conversation in its thread. Retain trusted context binding later messages to
-the request.
+the request. Every native `agent` request must include a unique idempotency key
+scoped to the request and turn, as required by the pinned Gateway API.
+An operator may retry a `needs-inspection` startup in its original thread only
+after recording an inspection note, confirming the binding has no proposal and
+the issue body is unchanged, and rechecking Slack and Designer readiness. Keep
+the retry behind the operator-admin `agent-crew.designer.retry-start` method;
+any failed retry returns the binding to `needs-inspection`.
+
+`/grill status` is available inside the bound Slack thread to its authorized
+starter or configured Designer operator. In threads these are ordinary
+messages whose text starts with `/grill`; plain `status` is not a control
+command. The command reports the bound issue, retained thread state and
+inspection note without starting a Designer turn. For `needs-inspection`, it
+explicitly directs the user not to resend the prior message or restart the turn.
+Configure retry operators separately in `slack.designer.operatorUserIds`; they
+must also be authorized Designer users. In the bound thread,
+`/grill resume <inspection-note>` requires at least 20 characters. The
+Controller rechecks operator identity, thread state, unchanged issue body,
+Slack connection and Designer policy before retrying. It also requires the
+original Designer session to be absent; an existing or unreadable session
+remains in `needs-inspection` for local operator inspection. The Slack recovery
+path requires no external Gateway access.
 
 For `/grill search <query>`, search only the configured repository using
 GitHub issue search syntax, including ordinary keywords and supported
@@ -72,6 +115,36 @@ result list at 10, and does not start grilling until an explicit issue command
 or the selected result's `Grill this issue` button is used. The registered
 native command reaches the Gateway through Socket Mode; ordinary messages
 beginning with `/grill` do not serve as a fallback trigger.
+
+### 6.5.1a Restart an active grilling discussion
+
+An authorized starter or configured Designer operator can send `/grill restart`
+in an active bound thread to start a fresh thread for the same repository and
+issue. Re-read the issue first. Use the latest title and body for the new
+context, disclose content changes in the new thread, allow a closed but readable
+issue, and abort without changing the old thread if the issue is missing or
+unreadable. Permit restart only from `active` and when no Designer turn or issue
+writeback is in flight. Reject restart from `needs-inspection` and `confirmed`;
+invalidate any proposal without writing it back. Query the exact bound Designer
+session with `sessions.describe`; require confirmed idle state (`hasActiveRun`
+false, with no active run IDs or in-flight run). An absent session is idle; a
+missing, malformed or active session blocks restart.
+
+Create the replacement thread and its retained binding before marking the old
+binding `superseded`. If the replacement thread cannot be established, preserve
+the old thread as active. The restart initiator owns the replacement thread.
+Keep the old history, but prevent further Designer turns and issue writes from
+the superseded binding; stale proposal buttons must fail. Retain the replacement
+thread reference, post its link in the old thread, and have later messages,
+`/grill status` and `/grill restart` there return the same link without creating
+another thread. If dispatch to the replacement Designer session is uncertain,
+mark the replacement `needs-inspection`, supersede the old thread, and make the
+link response state that operator inspection is required. `/grill restart` is
+explicit consent and requires no additional confirmation.
+
+**Done when:** An authorized restart creates a distinct bound thread for the
+same issue, while the old thread cannot write back or dispatch more Designer
+turns and reliably directs its participants to the replacement.
 
 ## 6.5.2 Grill and settle the issue
 
@@ -143,6 +216,38 @@ Cover fixtures for:
 Qualify one disposable issue through Slack request, human grilling, confirmed
 writeback and GitHub readback. Record fixture results separately from live
 Slack/GitHub evidence.
+
+Synthetic fixture qualification is recorded in
+[wbs6.5-fixture-qualification-2026-11-24.md](evidence/wbs6.5-fixture-qualification-2026-11-24.md).
+It covers Controller authorization, proposal/writeback safety and duplicate
+delivery boundaries. The pinned Slack package's local dispatch and immediate
+acknowledgement contract was reviewed, but that inspection is not a live Slack
+qualification.
+
+The `/grill restart` Controller fixture additionally covers latest issue
+refresh (including closed issues), active-session refusal, in-flight exclusion,
+proposal invalidation, replacement ownership, superseded-thread routing, stale
+button refusal and uncertain Designer dispatch. These are synthetic results;
+live Slack permalink lookup and restart dispatch remain unqualified.
+
+Designer dispatch waits for the native terminal response and rejects unsuccessful
+or unknown outcomes. Regression fixtures exercise this shared behavior for
+startup, ordinary replies, Continue, operator recovery and restart. Accepted
+Slack reply timestamps are retained before dispatch so duplicate deliveries do
+not discard a later proposal. Replacement references survive permalink lookup
+failure; repeated status/restart controls retry the lookup without creating
+another thread. These checks remain synthetic Controller qualification.
+
+The [2026-11-24 live preflight](evidence/wbs6.5-live-preflight-2026-11-24.md)
+found the running Gateway is not ready: native commands are disabled, the
+Designer channel is not allowlisted, and the Designer agent does not deny all
+tools. It records readiness only; no live request or issue write has been run.
+
+The [2026-11-25 live handoff](evidence/wbs6.5-live-handoff-2026-11-25.md)
+deployed the feature, applied the Designer channel/native-command/tool policy,
+created a disposable issue and verified `/grill` registration in the running
+Gateway. The authorized human was unavailable, so the native Slack invocation
+and confirmed issue write remain live acceptance work.
 
 **Done when:** A human can inspect the Slack thread and the matching updated
 GitHub issue. Evidence demonstrates the explicit confirmation gate and the

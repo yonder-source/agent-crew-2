@@ -11,6 +11,7 @@ configuration owns tool-rule details.
 | Async work | Typed preset rejects floating/misused Promises; dispatcher serializes admission and awaits state writes | WBS3 exercises failed writes and uncertain results |
 | JavaScript and tools | `eslint.config.mjs` covers JS/TS module extensions and declarations; `scripts/check-lint.mjs` exercises actual CLI rejection and safe equivalents | WBS1 delivered; JS syntax/scope rules, TS typed rules |
 | Node APIs and imports | Native ESLint API/import restrictions, named CLI/VM exceptions and real lint fixtures | WBS2 delivered; indirect data-flow analysis is outside syntax rules |
+| Session ownership | The runtime factory hides raw transport; Designer operations reject generic API bypasses. Coding inventory returns only coding keys and normalized run state. `architecture/session-boundary` checks canonical module/importer identity; lint and adapter fixtures cover known bypasses | Scope is module/API ownership, not arbitrary string or data-flow analysis |
 | Deployment | Native OpenClaw validation plus resolved Compose assertions and mutation fixtures in `scripts/check-deployment.mjs` | WBS2 delivered; no external deployment changes |
 | Inputs and public output | Mocked Gateway and Lobster envelopes, continuation canaries and public projection checks | Extend with future capabilities |
 | Errors and secrets | Config validation plus mocked Gateway errors and stored-error canaries | Extend with future capabilities |

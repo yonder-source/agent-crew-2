@@ -9,6 +9,7 @@ const draft = {
   designerAgentId: "", codingChannelId: "C123", designerChannelId: "",
   codingUserIds: "U123", designerUserIds: "", pollIntervalMs: "30000", tokenBudget: "10000",
 };
+const normalizedDraft = { ...draft, designerOperatorUserIds: "" };
 
 function call(method, params = {}) {
   const result = spawnSync("openclaw", ["gateway", "call", method, "--token", token,
@@ -40,5 +41,5 @@ if (!process.argv.includes("--verify-only")) {
   await assert.rejects(callGatewayFromCli("agent-crew.setup.draft.save", options,
     { draft: { ...draft, privateKey: "fixture" } }), /SETUP_DRAFT_SAVE_FAILED|could not be saved/);
 }
-assert.deepEqual(call("agent-crew.setup.draft.get").draft, draft);
+assert.deepEqual(call("agent-crew.setup.draft.get").draft, normalizedDraft);
 console.log("Setup draft and operator scope checks passed.");

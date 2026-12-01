@@ -96,6 +96,13 @@
             }
           }
         }
+      },
+      "designer": {
+        "tools": {
+          "deny": [
+            "*"
+          ]
+        }
       }
     },
     "ownership": "explicit"

@@ -25,7 +25,7 @@
       "botToken": { "source": "file", "provider": "slack_bot_file", "id": "value" },
       "appToken": { "source": "file", "provider": "slack_app_file", "id": "value" },
       "dmPolicy": "disabled",
-      "groupPolicy": "disabled",
+      "groupPolicy": "allowlist",
       "joinIntro": false,
       "commands": { "native": false, "nativeSkills": false },
       "slashCommand": { "enabled": false }
